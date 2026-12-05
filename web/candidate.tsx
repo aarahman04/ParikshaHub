@@ -131,7 +131,7 @@ export function Candidate() {
                 login(newSession)
               })
             }}>
-              <label>Exam cycle<input name="exam" required defaultValue={validCycle} pattern="[a-z][a-z0-9\\-]{1,39}"/></label>
+              <label>Exam cycle<input name="exam" required defaultValue={validCycle} pattern="[a-z][a-z0-9\-]{1,39}"/></label>
               <label>Full name<input name="name" required minLength={2} maxLength={80} autoComplete="name"/></label>
               <label>Date of birth<input name="birth" type="date" required min="1920-01-01" max="2010-01-01"/></label>
               <div className="district-inputs">{districtCodes.map((_, rank) =>

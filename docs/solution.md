@@ -1,60 +1,82 @@
 # ParikshaHub design
 
-## First milestone
+The first local milestone prioritises the handoffs where last year’s failures occurred. A reviewer can follow one candidate from a durable fee receipt to a private, versioned result through the same interfaces used by the portals and scenario runner.
 
-Payment creates a stable, auditable eligibility event. Allocation is the first downstream check that the service boundaries, event delivery and data constraints work together. It also removes a dependency for the next minimum-tier scenario, generating admit cards after worker loss.
+## Decisions
+
+| Question | Decision |
+| --- | --- |
+| Which payment signal wins? | A valid captured receipt is final. An absent or timed-out status query leaves it unknown. Duplicate success uses the original reference. A different reference for an already-confirmed application is refused. The simulator stores the capture before simulating a timeout, keyed by the application ID. |
+| When does intake close? | Every submitted application must be settled or waived before a cycle can close. Intake sends the final count to Allocation. The roster freezes only when all eligible candidates can be seated and its count matches the sealed intake. A public applicant cannot self-approve a waiver. |
+| Does fairness outrank accessibility? | A seat is eligible only if it meets every requested capability. For each preference round, the earlier submission wins. Candidate UUID breaks exact submission-time ties. Within a district, equivalent pool moves can preserve an earlier candidate’s district while finding a compatible seat for another. Remaining candidates try districts in a stable order. |
+| How are PDF revisions handled? | An uploaded photo is content-addressed. Its current card is invalidated in the transaction that queues the replacement at higher priority. The public QR returns status only. Candidate downloads check the card before and after reading the object. A downloaded PDF has to be rechecked through its QR. |
+| What is a duplicate scan? | A resumable upload is identified by cycle, candidate and SHA-256. Chunk overlaps and changed retries fail. The verified bytes produce at most one canonical sheet per candidate. A new fingerprint for the same candidate goes to review instead of overwriting the canonical sheet. |
+| When does review block scoring? | Review blocks scoring if it leaves a roster seat without an accepted sheet. Scoring proceeds when every roster seat has a canonical sheet, even if a corrupt duplicate remains in review. The prototype requires a sheet for every frozen seat, with no absence override. |
+| How do scores change? | Award points in integer quarters. A question with an empty answer set is dropped and earns one point. For each cycle and key version, keep all shift and overall population statistics. A zero-variance shift maps to the overall mean. Round normalised marks to two decimals before ranking by marks, wrong answers and birth date. UUID gives deterministic order after exact ties. Vacancies go to the first N ranks of a final revision. |
+| Exact-minute visibility or delivery? | The results database gates reads on the scheduled minute using its clock. An isolated per-cycle clock can move the demo forward. Delivery begins after publication and follows confirmation, fallback and department acknowledgement. |
+| How are corrections represented? | A later final key makes a new version with a reason and a fresh snapshot. Released snapshots and their schedules are immutable. Earlier versions remain privately accessible with an explicit previous-revision status. The current selection list uses only the latest released final revision. |
+| Which broker and object store? | BullMQ on Redis gives independent worker replicas, durable backlog, a global notification limiter, job priority and stalled-job recovery. One PostgreSQL outbox per producer prevents lost handoffs. SeaweedFS exposes a local S3 API so scan bytes, photos and PDFs stay out of tables and their backups. |
+
+## Architecture
 
 ```mermaid
 flowchart LR
-  G[Gateway simulator] <-->|Initiate, query, signed callback| A[Applications API]
-  G --- GDB[(Gateway database)]
-  A --- ADB[(Applications database and outbox)]
-  ADB --> AR[Applications relay]
-  AR --> R[(Redis and BullMQ)]
-  R --> EW[Eligibility worker]
-  EW --> SDB[(Allocation database and outbox)]
-  S[Allocation API] --- SDB
-  SDB --> SR[Allocation relay]
-  SR --> R
-  R --> SW[Allocation worker]
-  SW --> SDB
+    Browser[Board and candidate portals] --> Web[React / Vite and Express proxy]
+    Web --> A[Applications]
+    Web --> B[Allocation and cards]
+    Web --> C[Scan and scoring]
+    Web --> D[Results read model]
+    A --> G[Payment and notification simulators]
+    A --> Q[(BullMQ / Redis)]
+    Q --> EW[Eligibility and allocation workers]
+    EW --> B
+    B --> Q
+    Q --> CW[Card workers]
+    CW --> S[(SeaweedFS S3)]
+    CW --> B
+    Q --> SW[Scan and score workers]
+    SW --> C
+    SW --> S
+    C --> Q
+    Q --> PW[Snapshot worker]
+    PW --> D
+    D --> Q
+    Q --> NW[Notification workers]
+    NW --> G
+    NW --> Dep[Signed department receiver]
 ```
 
-The three database roles share a local PostgreSQL instance. Each has access only to its own database. Separate worker processes consume eligibility events and allocation requests. BullMQ provides retry delays and stalled-job recovery on the required Redis dependency. PostgreSQL remains the authority for fee state and seat assignments.
+Each domain has its own PostgreSQL database and credentials. API and worker replicas of the same domain share only that domain’s database. PostgreSQL and Redis each have one local instance. The browser proxy handles same-origin calls. The simulation gateway is internal. The results proxy route depends on the Results service, which has its own immutable projections and Redis-cached result entries. It can answer when Scan and Scoring are down.
 
-## Requirements and decisions
+Each worker receives a durable job from the outbox relay. The relay uses the outbox UUID as the broker ID and preserves processed jobs. Consumer constraints cover retries after the database commit. Object keys are stable across retries. A killed worker can repeat the object write, then transition that same card to ready. Files and delivery simulators use idempotent operations because local SQL transactions cannot cover remote effects.
 
-| Situation | Decision |
+## Scenario coverage
+
+| # | Status in this milestone |
 | --- | --- |
-| A gateway times out after capturing ₹500, then retries the callback | Use one capture per application ID in the simulator. The application row stores a unique provider reference, and eligibility is appended in the same transaction. Only authenticated evidence of a captured ₹500 advances payment. A timeout or a missing query response leaves it unresolved. A confirmed application never regresses. |
-| Finance and the applicant disagree about a waiver | Treat the waiver as an immutable operator-provided decision for this slice. A waived application becomes eligible at creation and cannot initiate a capture through the Applications API. |
-| District preference, application time and accessibility compete | Run one round per preference rank. Within each rank use UTC submission time and then candidate ID. Every physical seat belongs to exactly one capability pool. Within a district, reassign occupants to compatible pools to fit an additional applicant without taking anyone's district away. |
-| All three choices are full or incompatible | Use remaining compatible inventory in district ID order. A genuine shortage stays visible as a waiting count. This policy can also leave a waitlist when another district configuration would seat everyone by displacing a candidate from their preferred district. The board needs to decide if avoiding that waitlist outranks retaining the district already earned. |
-| An allocation job retries or receives incomplete eligibility | A run ID binds an immutable inventory request and expected roster count. A mismatch retries with backoff. Successful assignments and their summary commit together. The stored digest is computed from candidate, pool and ordinal. Multiple runs are drafts. Only a future activation step will select a current run. |
-| A relay crashes after sending an event | Outbox writes commit alongside the aggregate. BullMQ uses the outbox ID as the job ID. A worker also enforces idempotency at the database boundary so correctness survives delivery replay. |
-| Exact-minute result publication and downtime | Proposed design uses an immutable staged result revision and a centrally enforced release timestamp in an independent read service. An incomplete revision should postpone publication for everyone. No client clock should grant early access. |
-| Vendors have throughput ceilings and incomplete receipts | At 100 SMS/s, 900,000 attempts require 150 minutes before retries. Sending in 30 minutes requires an aggregate 500/s. Proposed design uses per-vendor limits, persisted notification intents and channel fallback. A silent drop cannot be inferred reliably from vendor acceptance alone. |
-| Marks change after a new key or correction | Proposed scoring pipeline binds the image digest, shift key version and normalisation version. All attendance-eligible sheets must resolve before final publication, including manual review of unreadable sheets. Store raw points as quarter-marks to avoid accumulating rounding error. Define how zero-variance shifts and ties after DOB are treated before publishing. |
+| 1 | Live fault test for committed capture, timeout, duplicate signed callbacks and status reconciliation. The late callback is replayed without an hour-long wait. |
+| 2 | Live fixture tests duplicate allocation requests and deterministic compatible assignments. Separate 900,000-candidate allocator test covers the full inventory shape in memory. |
+| 3 | Centre cancellation and non-disruptive reassignment remain open. |
+| 4 | Live worker kill after storing a PDF. The same card is recovered without extra ready cards. The full PDF bulk run is outside the 1,500-seat cap. |
+| 5 | Live photo reissue, old QR becomes invalid, priority queue path, exact PDF replay after identical photo upload. |
+| 6 | Candidates get queued and ready statuses. Simultaneous bulk downloads at thousands of clients are unverified. |
+| 7 | Live interrupted upload, resume by offset, concurrent completion and repeat of the same fingerprint. Multi-file imports use one durable upload session per file. |
+| 8 | Review queue and transcription endpoint handle multiple marks or corrupt scans. A 3,000-item review load and reviewer assignment remain open. |
+| 9 | Live repeat filing, repeated uphold and idempotent refund at fixture scale. |
+| 10 | Live revised key changes three accepted answer sets and drops one question per shift. Candidate page exposes prior releases and per-question raw changes. |
+| 11 | Per-sheet mark commits can resume after restart. A forced kill during rescoring 300,000 sheets is unverified. |
+| 12 | Live injected-clock test checks the minute boundary. A separate local lookup test stops scoring. |
+| 13 | Live seeded silent SMS drop, WhatsApp fallback and confirmed delivery at fixture scale. The production 30-minute target needs added vendor capacity. |
+| 14 | Numbered final revisions and a signed department selection feed exist. The first final notification is tested against a simulated outage. A real normalisation repair, 40 department inboxes and a day-long outage test remain open. |
+| 15 | Versioned offline attendance and absent-sheet handling remain open. |
+| 16 | Live corrupt-sheet isolation, review entry and continued intake. An external notification for review backlog remains open. |
+| 17 | Queue names, payloads and receiver carry explicit versions. Side-by-side legacy and new event deployment is unverified. |
+| 18 | Source marks and durable outbox retain history. Merit-projection rebuild after deletion remains open. |
 
-## Scenario status
+## Prototype limits
 
-| Brief scenario | Current evidence |
-| --- | --- |
-| 1 — timeout and duplicate success | Live seeded runner recreates ambiguous capture, rejects an unsigned callback, then verifies settlement and stable reference after a late replay and concurrent retry. It does not wait an hour. |
-| 2 — full-size deterministic allocation | A 900,000-candidate in-memory test checks every seat and replays with reversed inputs. The live API runner uses a small seeded roster and compares persisted assignments across two runs. |
-| 4 — admit card worker loss | Pending. Next minimum-tier milestone. |
-| 7 — interrupted and duplicated sheet uploads | Pending. |
-| 10 — revised key and explanation | Pending. |
-| 3, 5–6, 8–9, 11–18 | Pending. |
+Live workflow is bounded to 1,500 seated candidates per cycle. Draft allocation can process larger inventories. The end-to-end limit keeps the coordinated roster and result snapshots small while leaving durable work per card, scan and mark. The generated OMR format expects precise PNG alignment. Reviewer input and the sample photo use local fixtures. The PDF uses built-in fonts. Candidate credentials are bearer codes; staff share an operator key. Real deployment needs revocable accounts, per-role permissions, audit access controls, an applicant identity policy, production Unicode fonts and data retention.
 
-## Known limitations
+Once the roster freezes, the current path keeps its seats. Centre cancellation requires a replacement transaction that reserves all displaced seats before switching cards, and durable reissue notices. An abandoned unpaid application blocks the demo from closing. A real fee cutoff needs a late-payment refund policy and a way to settle abandoned intents. The board shows the first 100 eligible candidates. Use the roster API’s offset parameter to page through the remainder.
 
-- Each plan is an immutable draft. A roster count detects partial delivery in this append-only demo, but a real exam needs a versioned closing manifest, a way to review exceptions, and an atomic activation record.
-- Inventory is supplied by the operator. Capability pools represent physically disjoint seats, which needs verification at centre onboarding.
-- Planning currently sorts the full roster and writes one transaction. Full-size database throughput, memory and worker lease behavior need measurement before a live exam.
-- Exhausted BullMQ jobs remain in the failed set. There is no failure dashboard, automated missed-callback sweep, outbox retention or Redis loss recovery procedure yet.
-- The prototype uses synthetic IDs, local operator authentication and a simulated payment provider. Candidate accounts and all public role-specific access are future work.
-
-## AI-assisted work
-
-Codex drafted and implemented this milestone, including the data model, allocator and tests. The verification covers TypeScript compilation, deterministic checks at two scales and the live seeded flow. The candidate should review the payment transaction, in-district allocation and tradeoffs before submitting, and update the evidence to match the final repository.
+AI assisted implementation and documentation. The verification suite exercises the allocator, scanner, scoring rules and real container handoffs. It records fixture-scale results separately from the in-memory capacity run.

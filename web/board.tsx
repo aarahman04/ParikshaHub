@@ -73,7 +73,6 @@ export function Board() {
   const current = sections.find(item => item.id === section)!
   const [reason, setReason] = useState('')
   const [vacancies, setVacancies] = useState(3)
-  const [releaseInput, setReleaseInput] = useState('')
   const [reviewText, setReviewText] = useState('')
   const [reviewReason, setReviewReason] = useState('')
   const [selection, setSelection] = useState<{ candidate: string; rank: number }[] | null>(null)
@@ -97,7 +96,6 @@ export function Board() {
     sessionStorage.setItem('pariksha-cycle', entry)
     setSelection(null)
     setReason('')
-    setReleaseInput('')
     setStatus({})
     setCycle(entry)
   }
@@ -179,7 +177,7 @@ export function Board() {
     <div className="workspace"><header className="topbar">
       <div className="breadcrumbs"><span>Board workspace</span><ChevronRight size={14}/><strong>{current.label}</strong></div>
       <form className="cycle-picker" onSubmit={switchCycle}><label htmlFor="cycle">Exam cycle</label>
-        <input id="cycle" value={entry} onChange={event => setEntry(event.target.value)} pattern="[a-z][a-z0-9\\-]{1,39}" required/>
+        <input id="cycle" value={entry} onChange={event => setEntry(event.target.value)} pattern="[a-z][a-z0-9\-]{1,39}" required/>
         <button className="button secondary small">Open</button></form>
       <button className="icon-button" aria-label="Refresh workspace" title="Refresh workspace" onClick={() => void refresh()}><RefreshCw size={17}/></button>
     </header>
@@ -290,9 +288,10 @@ export function Board() {
               <Status tone={item.published ? 'good' : 'warn'}>{item.published ? 'Released' : item.releaseAt ? 'Scheduled' : 'Ready to schedule'}</Status></div>
             {!item.releaseAt && <form className="inline-actions" onSubmit={event => {
               event.preventDefault()
+              const minute = new FormData(event.currentTarget).get('releaseMinute')
               void act('Scheduling publication…', 'Publication scheduled.',
-                () => api(`results/${base}/publications/${item.version}`, 'PUT', { releaseAt: new Date(`${releaseInput}:00+05:30`).toISOString() }))
-            }}><label>Release minute (IST)<input required type="datetime-local" onChange={event => setReleaseInput(event.target.value)}/></label>
+                () => api(`results/${base}/publications/${item.version}`, 'PUT', { releaseAt: new Date(`${minute}:00+05:30`).toISOString() }))
+            }}><label>Release minute (IST)<input required name="releaseMinute" type="datetime-local"/></label>
               <button className="button primary" disabled={disabled}><CalendarClock size={16}/> Schedule</button>
               <button type="button" className="button secondary" disabled={disabled} onClick={() => void act('Publishing on the demo clock…',
                 'Result revision released.', async () => {

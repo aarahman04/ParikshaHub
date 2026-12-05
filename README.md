@@ -1,37 +1,54 @@
 # ParikshaHub
 
-Local first milestone for Algohire's take-home. Three services handle fee capture, application eligibility and draft allocation. Two workers consume events through BullMQ on Redis. PostgreSQL holds service-owned state.
+A local recruitment examination platform for the fictional Saptagiri State Recruitment Board. The demo covers application intake, simulated payments and waivers, seat allocation, admit cards, scanned answer sheets, key objections, revised scoring, scheduled publication, final selection and simulated notices.
 
-## Run
+## Start the demo
 
-With a container runtime and Docker Compose, from this directory:
+Run Docker Compose from this folder.
 
 ```sh
 docker compose up -d --build
 ```
 
-The Applications, Gateway Simulator and Allocation APIs listen on local ports 3000, 3001 and 3002 respectively. Health endpoints are at `/health`. The local operator token is `local-demo-operator`. Use synthetic data. The APIs are designed to bind to loopback for this milestone.
+Open [ParikshaHub](http://localhost:4178). The first start downloads images and loads a 12-candidate demo. Use `docker compose logs -f seed` to watch the seed finish.
 
-## Verify
+| Role | How to enter |
+| --- | --- |
+| Board operator, finance, scanning operator and subject expert | Choose **Enter the local demo**, or enter `local-demo-operator`. The prototype uses one staff role. |
+| Candidate | Open **Candidate portal** and choose **Use demo candidate**. New applicants receive their own access code. |
+| Department simulator | Use the signed inbox and outage controls described in [OpenAPI](docs/openapi.yaml). These are internal to the Compose network. |
+
+The seeded cycle already has paid and waived applications, assigned seats, cards, scanned sheets and a published provisional result. In the board workspace, open **Keys & scoring** to queue the final demo key. Once scored, use **Publication → Release now (demo)** to advance the test clock. Look for the final result and notices in the candidate portal.
+
+To exercise the full workflow through the UI, apply in cycle `recruitment-01`, save the access code and pay the simulated fee. Open the same cycle in the board workspace, freeze its roster, upload demo sheets, queue the provisional and final keys, then release the chosen revision. **Publication** accepts release times in IST. The candidate QR verification page can be opened without signing in.
+
+## Verify with Docker
 
 ```sh
-docker compose run --rm --build checks
-docker compose run --rm checks node dist/test/scenarios.js all demo
+docker compose run --rm checks
+docker compose run --rm checks node dist/test/scenario-runner.js all fresh-run
+docker compose run --rm checks node dist/test/scenario-runner.js 4 another-run
+docker compose run --rm checks node dist/test/load.js 2000 50
 ```
 
-The first command runs allocation tests, including an in-memory 900,000-candidate run. The second uses the live services to create synthetic applicants, inject a timeout, replay a callback, and compare two allocation runs. Replace `all` with `1` or `2` to run one case. Use a fresh seed to inject a new timeout. Replaying a seed uses the same records. For scenario 2, keep the roster fixed between the two runs and on subsequent replays of that seed.
+The runner accepts `1`, `2`, `4`, `5`, `7`, `9`, `10`, `12`, `13` or `16`. Use a fresh seed for each fault injection. Reusing a seed rechecks existing records. The seed fixes identities and generated papers. The datastore stamps actual application times.
 
 ```sh
-docker compose up -d --scale eligibility-worker=2 --scale allocation-worker=2
-docker compose logs -f application-relay allocation-relay eligibility-worker allocation-worker
+docker compose up -d --scale card-worker=2 --scale score-worker=2
+docker compose logs -f card-worker score-worker notification-worker
+docker compose stop scoring score-worker
+docker compose run --rm checks node dist/test/load.js 600 20
+docker compose start scoring score-worker
+docker compose down
 ```
 
-With Node 22 or newer, `npm ci && npm test` runs the allocation tests without containers. `npm run scenario -- all demo` runs the seeded checks against the local APIs after building.
+Compose preserves PostgreSQL, Redis and object storage volumes when stopped. The clock controls, demonstration credentials, generated candidate records and vendor switches are designed for loopback. Use synthetic data.
 
-## Documents
+## Project notes
 
-- [Solution and decisions](docs/solution.md)
+- [Solution and scenario coverage](docs/solution.md)
 - [OpenAPI](docs/openapi.yaml)
 - [Events and queues](docs/events.md)
+- [Operations and measured load](docs/operations.md)
 
-Pending assignment work includes admit cards, sheet ingestion, re-scoring and publication. The live deployment, demo logins, load report and walkthrough video are pending.
+Public deployment, GitHub remote and walkthrough video are pending.

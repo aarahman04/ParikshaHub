@@ -1,264 +1,2580 @@
 openapi: 3.1.0
 info:
-  title: ParikshaHub local APIs
-  version: 0.1.0
+  title: ParikshaHub local API
+  version: 1.0.0
+  description: A loopback prototype with separate Compose-internal simulator routes. Board and candidate bearer
+    values use the same header; a candidate credential only permits its own record.
 servers:
-  - url: http://127.0.0.1:3000
-    description: Applications
-security:
-  - operator: []
+- url: http://localhost:4178
 paths:
-  /health:
+  /api/intake/health:
     get:
-      operationId: checkHealth
       summary: Check service health
-      servers:
-        - url: http://127.0.0.1:3000
-        - url: http://127.0.0.1:3001
-        - url: http://127.0.0.1:3002
+      tags:
+      - intake
       security: []
       responses:
-        '200': {description: Service and database ready}
-        '500': {description: Database not ready}
-  /applications:
-    post:
-      operationId: createApplication
-      summary: Create a synthetic application
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/Application'}
-      responses:
-        '201': {description: Application created}
-        '400': {description: Invalid input}
-        '409': {description: Application ID already present}
-  /applications/{id}:
-    parameters: [{$ref: '#/components/parameters/Id'}]
-    get:
-      operationId: getApplication
-      summary: Read application and payment state
-      responses:
         '200':
-          description: Application and current payment reference
+          description: OK.
           content:
             application/json:
               schema:
-                allOf:
-                  - {$ref: '#/components/schemas/Application'}
-                  - type: object
-                    properties:
-                      submittedAt: {type: string, format: date-time}
-                      reference: {type: [string, 'null'], format: uuid}
-        '404': {description: Application missing}
-  /applications/{id}/pay:
-    parameters: [{$ref: '#/components/parameters/Id'}]
-    post:
-      operationId: captureApplicationFee
-      summary: Request a simulated fee capture
-      requestBody: {$ref: '#/components/requestBodies/SimulatedTimeout'}
+                type: object
+                properties:
+                  service:
+                    type: string
+                required:
+                - service
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/exam/health:
+    get:
+      summary: Check service health
+      tags:
+      - exam
+      security: []
       responses:
-        '200': {description: 'Existing or confirmed capture, or application exempt from payment'}
-        '400': {description: Invalid capture options}
-        '202': {description: Capture outcome unknown}
-        '404': {description: Application missing}
-        '502': {description: Gateway request failed}
-  /applications/{id}/reconcile:
-    parameters: [{$ref: '#/components/parameters/Id'}]
-    post:
-      operationId: reconcilePayment
-      summary: Reconcile payment against gateway state
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  service:
+                    type: string
+                required:
+                - service
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/scan/health:
+    get:
+      summary: Check service health
+      tags:
+      - scan
+      security: []
       responses:
-        '200': {description: Capture reconciled or already exempt}
-        '202': {description: Gateway has no authoritative capture}
-        '404': {description: Application missing}
-        '502': {description: Gateway request failed}
-  /payment-callback:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  service:
+                    type: string
+                required:
+                - service
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/results/health:
+    get:
+      summary: Check service health
+      tags:
+      - results
+      security: []
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  service:
+                    type: string
+                required:
+                - service
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/intake/demo-session:
+    get:
+      summary: Open the seeded synthetic candidate
+      tags:
+      - intake
+      security: []
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CandidateSession'
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/intake/enrolments:
     post:
-      operationId: receivePaymentCallback
-      summary: Accept a signed gateway receipt
-      security:
-        - gatewaySignature: []
+      summary: Apply and issue a candidate access code
+      tags:
+      - intake
+      security: []
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/Receipt'}
+            schema:
+              $ref: '#/components/schemas/Enrolment'
       responses:
-        '200': {description: Acknowledges capture or replay}
-        '400': {description: Invalid receipt}
-        '401': {description: Invalid signature}
-        '404': {description: Application missing}
-        '409': {description: Waived application or conflicting capture}
-  /captures/{id}:
-    servers: &gateway
-      - url: http://127.0.0.1:3001
-    parameters: [{$ref: '#/components/parameters/Id'}]
-    post:
-      operationId: simulateCapture
-      summary: Record or replay a simulated capture
-      requestBody: {$ref: '#/components/requestBodies/SimulatedTimeout'}
-      responses:
-        '200': {$ref: '#/components/responses/Capture'}
-        '504': {description: Simulated response timeout after recording the capture}
-    get:
-      operationId: getCapture
-      summary: Read the simulated gateway capture
-      responses:
-        '200': {$ref: '#/components/responses/Capture'}
-        '404': {description: Capture missing}
-  /captures/{id}/deliver:
-    servers: *gateway
-    parameters: [{$ref: '#/components/parameters/Id'}]
-    post:
-      operationId: deliverCapture
-      summary: Deliver or replay the signed callback
-      responses:
-        '200': {description: Callback accepted}
-        '404': {description: Capture or application missing}
-        '409': {description: Callback conflicts with application state}
-  /eligible-count:
-    servers: &allocation
-      - url: http://127.0.0.1:3002
-    get:
-      operationId: countEligible
-      summary: Count candidates eligible for allocation
-      responses:
-        '200':
-          description: Current eligible candidate count
+        '201':
+          description: Created.
           content:
             application/json:
-              schema: {type: object, properties: {count: {type: integer}}}
-  /eligible/{id}:
-    servers: *allocation
-    parameters: [{$ref: '#/components/parameters/Id'}]
-    get:
-      operationId: getEligibility
-      summary: Check roster membership
-      responses:
-        '200': {description: Candidate present in the allocation roster}
-        '404': {description: Candidate absent from the allocation roster}
-  /allocation-runs:
-    servers: *allocation
+              schema:
+                $ref: '#/components/schemas/CandidateSession'
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/intake/applications:
     post:
-      operationId: requestAllocation
-      summary: Queue an immutable draft allocation
+      summary: Create an application with a supplied ID or a board waiver
+      tags:
+      - intake
+      security:
+      - Board: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Application'
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                required:
+                - id
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/intake/applications/{id}:
+    get:
+      summary: Read application and payment status
+      tags:
+      - intake
+      security:
+      - Candidate: []
+      - Board: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  exam:
+                    type: string
+                    pattern: ^[a-z][a-z0-9-]{1,39}$
+                  profile:
+                    $ref: '#/components/schemas/Profile'
+                  preferences:
+                    type: array
+                    items:
+                      type: string
+                      pattern: ^[A-Z0-9-]{1,24}$
+                    minItems: 3
+                    maxItems: 3
+                  needs:
+                    type: integer
+                    minimum: 0
+                    maximum: 3
+                  waived:
+                    type: boolean
+                  submittedAt:
+                    type: string
+                    format: date-time
+                  reference:
+                    anyOf:
+                    - type: string
+                      format: uuid
+                    - type: 'null'
+                required:
+                - id
+                - exam
+                - profile
+                - preferences
+                - needs
+                - waived
+                - submittedAt
+                - reference
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/intake/applications/{id}/pay:
+    post:
+      summary: Pay the application fee through the local simulator
+      tags:
+      - intake
+      security:
+      - Candidate: []
+      - Board: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                timeout:
+                  type: boolean
+              required: []
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '202':
+          description: Accepted for asynchronous processing or reconciliation.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/intake/applications/{id}/reconcile:
+    post:
+      summary: Query an uncertain capture and apply its receipt
+      tags:
+      - intake
+      security:
+      - Candidate: []
+      - Board: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '202':
+          description: Accepted for asynchronous processing or reconciliation.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/intake/payment-callback:
+    post:
+      summary: Confirm a signed gateway capture
+      tags:
+      - intake
+      security:
+      - GatewaySignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Capture'
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted:
+                    type: boolean
+                required:
+                - accepted
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/intake/cycles/{exam}/applications:
+    get:
+      summary: Read cycle application and fee counts
+      tags:
+      - intake
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  submitted:
+                    type: integer
+                    minimum: 0
+                  paid:
+                    type: integer
+                    minimum: 0
+                  waived:
+                    type: integer
+                    minimum: 0
+                  pending:
+                    type: integer
+                    minimum: 0
+                  closed:
+                    type: boolean
+                required:
+                - submitted
+                - paid
+                - waived
+                - pending
+                - closed
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/intake/cycles/{exam}/close:
+    post:
+      summary: Seal a paid or waived intake and emit its expected count
+      tags:
+      - intake
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      responses:
+        '202':
+          description: Accepted for asynchronous processing or reconciliation.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  expected:
+                    type: integer
+                    minimum: 1
+                required:
+                - expected
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/exam/eligible-count:
+    get:
+      summary: Count roster-eligible applications
+      tags:
+      - exam
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  count:
+                    type: integer
+                    minimum: 0
+                required:
+                - count
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/exam/eligible/{id}:
+    get:
+      summary: Check whether an application reached the eligibility projection
+      tags:
+      - exam
+      security:
+      - Board: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  eligible:
+                    type: boolean
+                required:
+                - eligible
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/exam/allocation-runs:
+    post:
+      summary: Queue a deterministic allocation draft
+      tags:
+      - exam
+      security:
+      - Board: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Allocation'
+      responses:
+        '202':
+          description: Accepted for asynchronous processing or reconciliation.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                required:
+                - id
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/exam/allocation-runs/{id}:
+    get:
+      summary: Read draft progress and assignment digest
+      tags:
+      - exam
+      security:
+      - Board: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  digest:
+                    anyOf:
+                    - type: string
+                      pattern: ^[a-f0-9]{64}$
+                    - type: 'null'
+                  allocatedCount:
+                    anyOf:
+                    - type: integer
+                      minimum: 0
+                    - type: 'null'
+                  waitingCount:
+                    anyOf:
+                    - type: integer
+                      minimum: 0
+                    - type: 'null'
+                required:
+                - id
+                - digest
+                - allocatedCount
+                - waitingCount
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/exam/allocation-runs/{id}/seats/{candidate}:
+    get:
+      summary: Read a drafted seat
+      tags:
+      - exam
+      security:
+      - Board: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: candidate
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  poolId:
+                    type: string
+                    pattern: ^[A-Z0-9-]{1,24}$
+                  ordinal:
+                    type: integer
+                    minimum: 1
+                    maximum: 1200
+                required:
+                - poolId
+                - ordinal
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/exam/allocation-runs/{id}/activate:
+    post:
+      summary: Freeze a complete sealed roster and queue its cards
+      tags:
+      - exam
+      security:
+      - Board: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                crashOnce:
+                  type: boolean
+              required: []
+      responses:
+        '202':
+          description: Accepted for asynchronous processing or reconciliation.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  exam:
+                    type: string
+                    pattern: ^[a-z][a-z0-9-]{1,39}$
+                  status:
+                    type: integer
+                required:
+                - exam
+                - status
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/exam/cycles/{exam}/roster:
+    get:
+      summary: Read frozen roster, card counts and eligible candidates
+      tags:
+      - exam
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 1500
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  eligible:
+                    type: integer
+                    minimum: 0
+                  ready:
+                    type: integer
+                    minimum: 0
+                  queued:
+                    type: integer
+                    minimum: 0
+                  crashes:
+                    type: integer
+                    minimum: 0
+                  closed:
+                    type: boolean
+                  expected:
+                    anyOf:
+                    - type: integer
+                      minimum: 0
+                    - type: 'null'
+                  runId:
+                    anyOf:
+                    - type: string
+                      format: uuid
+                    - type: 'null'
+                  candidates:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        needs:
+                          type: integer
+                          minimum: 0
+                          maximum: 3
+                        preferences:
+                          type: array
+                          items:
+                            type: string
+                            pattern: ^[A-Z0-9-]{1,24}$
+                          minItems: 3
+                          maxItems: 3
+                        card:
+                          anyOf:
+                          - type: string
+                          - type: 'null'
+                        centre:
+                          anyOf:
+                          - type: string
+                          - type: 'null'
+                        shift:
+                          anyOf:
+                          - type: integer
+                            minimum: 1
+                            maximum: 3
+                          - type: 'null'
+                        seat:
+                          anyOf:
+                          - type: integer
+                            minimum: 1
+                            maximum: 1200
+                          - type: 'null'
+                      required:
+                      - id
+                      - needs
+                      - preferences
+                      - card
+                      - centre
+                      - shift
+                      - seat
+                required:
+                - eligible
+                - ready
+                - queued
+                - crashes
+                - closed
+                - expected
+                - runId
+                - candidates
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/exam/verify/{token}:
+    get:
+      summary: Verify a card QR code without revealing candidate data
+      tags:
+      - exam
+      security: []
+      parameters:
+      - name: token
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid:
+                    type: boolean
+                  state:
+                    type: string
+                    enum:
+                    - unknown
+                    - replaced
+                    - queued
+                    - ready
+                required:
+                - valid
+                - state
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/exam/candidates/{id}/card:
+    get:
+      summary: Read current card generation and seat status
+      tags:
+      - exam
+      security:
+      - Candidate: []
+      - Board: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Card'
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/exam/candidates/{id}/card.pdf:
+    get:
+      summary: Download the current private admit card
+      tags:
+      - exam
+      security:
+      - Candidate: []
+      - Board: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/exam/candidates/{id}/photo:
+    put:
+      summary: Save a base64 PNG and prioritise its card replacement
+      tags:
+      - exam
+      security:
+      - Candidate: []
+      - Board: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              additionalProperties: false
-              required: [id, expectedCount, pools]
               properties:
-                id: {type: string, format: uuid}
-                expectedCount: {type: integer, minimum: 1, maximum: 1000000}
-                pools:
-                  type: array
-                  minItems: 1
-                  maxItems: 5400
-                  items: {$ref: '#/components/schemas/Pool'}
+                image:
+                  type: string
+                  contentEncoding: base64
+                  contentMediaType: image/png
+                  maxLength: 600000
+              required:
+              - image
       responses:
-        '202': {description: Draft run accepted or identical request replayed}
-        '400': {description: Invalid roster count or seat inventory}
-        '409': {description: Run ID already binds a different request}
-  /allocation-runs/{id}:
-    servers: *allocation
-    parameters: [{$ref: '#/components/parameters/Id'}]
-    get:
-      operationId: getAllocationRun
-      summary: Read the draft allocation summary
-      responses:
-        '200':
-          description: Digest and counts are null until the draft commits
+        '202':
+          description: Accepted for asynchronous processing or reconciliation.
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  id: {type: string, format: uuid}
-                  digest: {type: [string, 'null']}
-                  allocatedCount: {type: [integer, 'null']}
-                  waitingCount: {type: [integer, 'null']}
-        '404': {description: Run missing}
-  /allocation-runs/{id}/seats/{candidate}:
-    servers: *allocation
-    parameters:
-      - {$ref: '#/components/parameters/Id'}
-      - {name: candidate, in: path, required: true, schema: {type: string, format: uuid}}
-    get:
-      operationId: getAssignedSeat
-      summary: Read an assigned seat within a draft
+                  accepted:
+                    type: boolean
+                required:
+                - accepted
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/scan/fixture-sheet:
+    post:
+      summary: Generate a simulated OMR sheet
+      tags:
+      - scan
+      security:
+      - Board: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                candidate:
+                  type: string
+                  format: uuid
+                shift:
+                  type: integer
+                  minimum: 1
+                  maximum: 3
+                unreadable:
+                  type: boolean
+              required:
+              - candidate
+              - shift
       responses:
         '200':
-          description: Candidate assignment within the requested draft
+          description: OK.
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  poolId: {type: string}
-                  ordinal: {type: integer, minimum: 1}
-        '404': {description: No assignment for the candidate in this draft}
+                  sha:
+                    type: string
+                    pattern: ^[a-f0-9]{64}$
+                  size:
+                    type: integer
+                    minimum: 1
+                  data:
+                    type: string
+                    contentEncoding: base64
+                required:
+                - sha
+                - size
+                - data
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/scan/uploads/{exam}/{candidate}/{sha}:
+    put:
+      summary: Open or re-open a fingerprinted upload
+      tags:
+      - scan
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      - name: candidate
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: sha
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                size:
+                  type: integer
+                  minimum: 1
+                  maximum: 262144
+              required:
+              - size
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Upload'
+        default:
+          $ref: '#/components/responses/RequestError'
+    get:
+      summary: Read received byte ranges and processing status
+      tags:
+      - scan
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      - name: candidate
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: sha
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Upload'
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/scan/uploads/{exam}/{candidate}/{sha}/chunks/{offset}:
+    put:
+      summary: Upload or replay a byte range
+      tags:
+      - scan
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      - name: candidate
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: sha
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+      - name: offset
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 262143
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                data:
+                  type: string
+                  contentEncoding: base64
+                  maxLength: 88000
+              required:
+              - data
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  received:
+                    type: integer
+                    minimum: 1
+                required:
+                - received
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/scan/uploads/{exam}/{candidate}/{sha}/complete:
+    post:
+      summary: Queue a complete upload for OMR
+      tags:
+      - scan
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      - name: candidate
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: sha
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+      responses:
+        '202':
+          description: Accepted for asynchronous processing or reconciliation.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state:
+                    type: string
+                required:
+                - state
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/scan/uploads/{exam}/{candidate}/{sha}/review:
+    post:
+      summary: Accept a reviewed transcription or dismiss an upload
+      tags:
+      - scan
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      - name: candidate
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: sha
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Review'
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted:
+                    type: boolean
+                required:
+                - accepted
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/scan/cycles/{exam}/scans:
+    get:
+      summary: Inspect accepted sheets and active review records
+      tags:
+      - scan
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  expected:
+                    type: integer
+                    minimum: 0
+                  accepted:
+                    type: integer
+                    minimum: 0
+                  review:
+                    type: integer
+                    minimum: 0
+                  queued:
+                    type: integer
+                    minimum: 0
+                  reviews:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        candidate:
+                          type: string
+                          format: uuid
+                        sha:
+                          type: string
+                          pattern: ^[a-f0-9]{64}$
+                        reason:
+                          type: string
+                      required:
+                      - candidate
+                      - sha
+                      - reason
+                required:
+                - expected
+                - accepted
+                - review
+                - queued
+                - reviews
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/scan/cycles/{exam}/scoring:
+    get:
+      summary: Read scoring runs and objection statuses
+      tags:
+      - scan
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/scan/cycles/{exam}/keys/latest:
+    get:
+      summary: Read the current published answer key
+      tags:
+      - scan
+      security: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnswerKey'
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/scan/cycles/{exam}/keys:
+    put:
+      summary: Commit a key version and queue all scores
+      tags:
+      - scan
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnswerKey'
+      responses:
+        '202':
+          description: Accepted for asynchronous processing or reconciliation.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/scan/candidates/{id}/objections:
+    get:
+      summary: Read a candidate’s objections
+      tags:
+      - scan
+      security:
+      - Candidate: []
+      - Board: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+        default:
+          $ref: '#/components/responses/RequestError'
+    post:
+      summary: File and charge one objection per question
+      tags:
+      - scan
+      security:
+      - Candidate: []
+      - Board: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Objection'
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  state:
+                    type: string
+                required:
+                - id
+                - state
+        '202':
+          description: Accepted for asynchronous processing or reconciliation.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  state:
+                    type: string
+                required:
+                - id
+                - state
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/scan/objections/{id}/decision:
+    post:
+      summary: Uphold and refund or reject a paid objection
+      tags:
+      - scan
+      security:
+      - Board: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                uphold:
+                  type: boolean
+              required:
+              - uphold
+      responses:
+        '202':
+          description: Accepted for asynchronous processing or reconciliation.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                required:
+                - id
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/results/candidates/{id}/results/{exam}:
+    get:
+      summary: Read the latest released or a specified historical result
+      tags:
+      - results
+      security:
+      - Candidate: []
+      - Board: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      - name: revision
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1000
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Result'
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/results/candidates/{id}/notifications:
+    get:
+      summary: Read confirmation status for each delivery channel
+      tags:
+      - results
+      security:
+      - Candidate: []
+      - Board: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    exam:
+                      type: string
+                      pattern: ^[a-z][a-z0-9-]{1,39}$
+                    version:
+                      type: integer
+                      minimum: 1
+                    channel:
+                      type: string
+                      enum:
+                      - sms
+                      - whatsapp
+                    state:
+                      type: string
+                      enum:
+                      - sent
+                      - reached
+                      - unconfirmed
+                  required:
+                  - exam
+                  - version
+                  - channel
+                  - state
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/results/cycles/{exam}/publications:
+    get:
+      summary: Read ready snapshots, planned releases and delivery counts
+      tags:
+      - results
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  now:
+                    type: string
+                    format: date-time
+                  publications:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        version:
+                          type: integer
+                          minimum: 1
+                        kind:
+                          type: string
+                          enum:
+                          - provisional
+                          - final
+                        reason:
+                          type: string
+                        releaseAt:
+                          anyOf:
+                          - type: string
+                            format: date-time
+                          - type: 'null'
+                        published:
+                          type: boolean
+                        selected:
+                          type: integer
+                          minimum: 0
+                        reached:
+                          type: integer
+                          minimum: 0
+                      required:
+                      - version
+                      - kind
+                      - reason
+                      - releaseAt
+                      - published
+                      - selected
+                      - reached
+                required:
+                - now
+                - publications
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/results/cycles/{exam}/publications/{version}:
+    put:
+      summary: Schedule an immutable release at a future minute
+      tags:
+      - results
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      - name: version
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1000
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                releaseAt:
+                  type: string
+                  format: date-time
+              required:
+              - releaseAt
+      responses:
+        '202':
+          description: Accepted for asynchronous processing or reconciliation.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  releaseAt:
+                    type: string
+                    format: date-time
+                required:
+                - releaseAt
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/results/cycles/{exam}/clock:
+    put:
+      summary: Advance the local cycle clock
+      tags:
+      - results
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                value:
+                  type: string
+                  format: date-time
+              required:
+              - value
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  value:
+                    type: string
+                    format: date-time
+                required:
+                - value
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/results/cycles/{exam}/selections:
+    get:
+      summary: Read the currently selected candidate references
+      tags:
+      - results
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    candidate:
+                      type: string
+                      format: uuid
+                    rank:
+                      type: integer
+                      minimum: 1
+                  required:
+                  - candidate
+                  - rank
+        default:
+          $ref: '#/components/responses/RequestError'
+  /health:
+    get:
+      summary: Check the internal simulator gateway
+      tags:
+      - Simulator
+      security: []
+      servers:
+      - url: http://gateway:3000
+        description: Inside the Compose network.
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  service:
+                    type: string
+                required:
+                - service
+        default:
+          $ref: '#/components/responses/RequestError'
+  /captures/{id}:
+    post:
+      summary: Capture a simulated application fee with an optional timeout
+      tags:
+      - Simulator
+      security:
+      - Board: []
+      servers:
+      - url: http://gateway:3000
+        description: Inside the Compose network.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                timeout:
+                  type: boolean
+              required: []
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Capture'
+        default:
+          $ref: '#/components/responses/RequestError'
+    get:
+      summary: Read the gateway’s persisted fee capture
+      tags:
+      - Simulator
+      security:
+      - Board: []
+      servers:
+      - url: http://gateway:3000
+        description: Inside the Compose network.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Capture'
+        default:
+          $ref: '#/components/responses/RequestError'
+  /captures/{id}/deliver:
+    post:
+      summary: Deliver or replay the signed fee callback
+      tags:
+      - Simulator
+      security:
+      - Board: []
+      servers:
+      - url: http://gateway:3000
+        description: Inside the Compose network.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted:
+                    type: boolean
+                required:
+                - accepted
+        default:
+          $ref: '#/components/responses/RequestError'
+  /objection-payments/{id}:
+    put:
+      summary: Charge or replay the ₹100 objection payment
+      tags:
+      - Simulator
+      security:
+      - Board: []
+      servers:
+      - url: http://gateway:3000
+        description: Inside the Compose network.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  amountPaise:
+                    const: 10000
+                required:
+                - id
+                - amountPaise
+        default:
+          $ref: '#/components/responses/RequestError'
+  /objection-payments/{id}/refund:
+    put:
+      summary: Refund or replay the recorded refund
+      tags:
+      - Simulator
+      security:
+      - Board: []
+      servers:
+      - url: http://gateway:3000
+        description: Inside the Compose network.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  refundedAt:
+                    type: string
+                    format: date-time
+                required:
+                - refundedAt
+        default:
+          $ref: '#/components/responses/RequestError'
+  /deliveries/{key}:
+    put:
+      summary: Send or replay a simulated vendor notification
+      tags:
+      - Simulator
+      security:
+      - Board: []
+      servers:
+      - url: http://gateway:3000
+        description: Inside the Compose network.
+      parameters:
+      - name: key
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,160}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                channel:
+                  type: string
+                  enum:
+                  - sms
+                  - whatsapp
+                drop:
+                  type: boolean
+              required:
+              - channel
+              - drop
+      responses:
+        '202':
+          description: Accepted for asynchronous processing or reconciliation.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted:
+                    type: boolean
+                required:
+                - accepted
+        default:
+          $ref: '#/components/responses/RequestError'
+    get:
+      summary: Reconcile the vendor’s delivery receipt
+      tags:
+      - Simulator
+      security:
+      - Board: []
+      servers:
+      - url: http://gateway:3000
+        description: Inside the Compose network.
+      parameters:
+      - name: key
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,160}$
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  delivered:
+                    type: boolean
+                required:
+                - delivered
+        default:
+          $ref: '#/components/responses/RequestError'
+  /department/events:
+    post:
+      summary: Accept a signed selection revision at the simulated department
+      description: See docs/events.md for v1 signing order and delivery semantics.
+      tags:
+      - Simulator
+      security:
+      - DepartmentSignature: []
+      servers:
+      - url: http://gateway:3000
+        description: Inside the Compose network.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepartmentEvent'
+      responses:
+        '202':
+          description: Accepted for asynchronous processing or reconciliation.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted:
+                    type: boolean
+                required:
+                - accepted
+        default:
+          $ref: '#/components/responses/RequestError'
+  /department/{exam}/availability:
+    put:
+      summary: Inject or clear a simulated department outage
+      tags:
+      - Simulator
+      security:
+      - Board: []
+      servers:
+      - url: http://gateway:3000
+        description: Inside the Compose network.
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                online:
+                  type: boolean
+              required:
+              - online
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  online:
+                    type: boolean
+                required:
+                - online
+        default:
+          $ref: '#/components/responses/RequestError'
+  /department/{exam}/inbox:
+    get:
+      summary: Read the department’s durable revision inbox
+      tags:
+      - Simulator
+      security:
+      - Board: []
+      servers:
+      - url: http://gateway:3000
+        description: Inside the Compose network.
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DepartmentEvent'
+        default:
+          $ref: '#/components/responses/RequestError'
 components:
   securitySchemes:
-    operator: {type: http, scheme: bearer}
-    gatewaySignature: {type: apiKey, in: header, name: X-Gateway-Signature}
-  parameters:
-    Id: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
-  requestBodies:
-    SimulatedTimeout:
+    Board:
+      type: http
+      scheme: bearer
+      description: Board operator access code.
+    Candidate:
+      type: http
+      scheme: bearer
+      description: Candidate access code scoped to its own UUID.
+    GatewaySignature:
+      type: apiKey
+      in: header
+      name: X-Gateway-Signature
+    DepartmentSignature:
+      type: apiKey
+      in: header
+      name: X-Pariksha-Signature
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+      - error
+    Application:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        exam:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+        profile:
+          $ref: '#/components/schemas/Profile'
+        preferences:
+          type: array
+          items:
+            type: string
+            pattern: ^[A-Z0-9-]{1,24}$
+          minItems: 3
+          maxItems: 3
+        needs:
+          type: integer
+          minimum: 0
+          maximum: 3
+        waived:
+          type: boolean
+      required:
+      - id
+      - preferences
+      - needs
+      - waived
+    Profile:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 80
+        birthDate:
+          type: string
+          format: date
+      required:
+      - name
+      - birthDate
+    Enrolment:
+      type: object
+      properties:
+        exam:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+        profile:
+          $ref: '#/components/schemas/Profile'
+        preferences:
+          type: array
+          items:
+            type: string
+            pattern: ^[A-Z0-9-]{1,24}$
+          minItems: 3
+          maxItems: 3
+        needs:
+          type: integer
+          minimum: 0
+          maximum: 3
+        waived:
+          type: boolean
+      required:
+      - exam
+      - profile
+      - preferences
+      - needs
+      - waived
+    CandidateSession:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        token:
+          type: string
+      required:
+      - id
+      - token
+    Capture:
+      type: object
+      properties:
+        applicantId:
+          type: string
+          format: uuid
+        reference:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+          - captured
+        amountPaise:
+          const: 50000
+      required:
+      - applicantId
+      - reference
+      - status
+      - amountPaise
+    SeatPool:
+      type: object
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Z0-9-]{1,24}$
+        center:
+          type: string
+          pattern: ^[A-Z0-9-]{1,24}$
+        district:
+          type: string
+          pattern: ^[A-Z0-9-]{1,24}$
+        shift:
+          type: integer
+          minimum: 1
+          maximum: 3
+        capabilities:
+          type: integer
+          minimum: 0
+          maximum: 3
+        capacity:
+          type: integer
+          minimum: 1
+          maximum: 1200
+      required:
+      - id
+      - center
+      - district
+      - shift
+      - capabilities
+      - capacity
+    Allocation:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        exam:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+        expectedCount:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+        pools:
+          type: array
+          items:
+            $ref: '#/components/schemas/SeatPool'
+          minItems: 1
+          maxItems: 5400
+      required:
+      - id
+      - expectedCount
+      - pools
+    Card:
+      type: object
+      properties:
+        state:
+          type: string
+          enum:
+          - awaiting-allocation
+          - queued
+          - ready
+        token:
+          type: string
+          format: uuid
+        exam:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+        centre:
+          type: string
+          pattern: ^[A-Z0-9-]{1,24}$
+        district:
+          type: string
+          pattern: ^[A-Z0-9-]{1,24}$
+        shift:
+          type: integer
+          minimum: 1
+          maximum: 3
+        seat:
+          type: integer
+          minimum: 1
+          maximum: 1200
+      required:
+      - state
+    Upload:
+      type: object
+      properties:
+        exam:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+        candidate:
+          type: string
+          format: uuid
+        sha:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        size:
+          type: integer
+          minimum: 1
+          maximum: 262144
+        state:
+          type: string
+          enum:
+          - uploading
+          - queued
+          - accepted
+          - review
+          - duplicate
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+        chunks:
+          type: array
+          items:
+            type: object
+            properties:
+              offset:
+                type: integer
+                minimum: 0
+              size:
+                type: integer
+                minimum: 1
+            required:
+            - offset
+            - size
+      required:
+      - exam
+      - candidate
+      - sha
+      - size
+      - state
+    AnswerKey:
+      type: object
+      properties:
+        version:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        kind:
+          type: string
+          enum:
+          - provisional
+          - final
+        reason:
+          type: string
+          minLength: 5
+          maxLength: 300
+        papers:
+          type: object
+          properties:
+            '1':
+              type: array
+              items:
+                type: array
+                items:
+                  type: string
+                  enum:
+                  - A
+                  - B
+                  - C
+                  - D
+                minItems: 0
+                maxItems: 4
+                uniqueItems: true
+              minItems: 150
+              maxItems: 150
+            '2':
+              type: array
+              items:
+                type: array
+                items:
+                  type: string
+                  enum:
+                  - A
+                  - B
+                  - C
+                  - D
+                minItems: 0
+                maxItems: 4
+                uniqueItems: true
+              minItems: 150
+              maxItems: 150
+            '3':
+              type: array
+              items:
+                type: array
+                items:
+                  type: string
+                  enum:
+                  - A
+                  - B
+                  - C
+                  - D
+                minItems: 0
+                maxItems: 4
+                uniqueItems: true
+              minItems: 150
+              maxItems: 150
+          required:
+          - '1'
+          - '2'
+          - '3'
+        vacancies:
+          type: integer
+          minimum: 1
+          maximum: 3200
+          default: 3
+      required:
+      - version
+      - kind
+      - reason
+    Objection:
+      type: object
+      properties:
+        exam:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+        id:
+          type: string
+          format: uuid
+        question:
+          type: integer
+          minimum: 1
+          maximum: 150
+        reason:
+          type: string
+          minLength: 5
+          maxLength: 300
+      required:
+      - exam
+      - id
+      - question
+      - reason
+    Review:
+      type: object
+      properties:
+        reason:
+          type: string
+          minLength: 5
+          maxLength: 300
+        answers:
+          type: array
+          items:
+            anyOf:
+            - type: string
+              enum:
+              - A
+              - B
+              - C
+              - D
+            - type: 'null'
+          minItems: 150
+          maxItems: 150
+      required:
+      - reason
+    DepartmentEvent:
+      type: object
+      properties:
+        type:
+          const: SelectionPublished
+        schemaVersion:
+          const: 1
+        exam:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+        revision:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        releasedAt:
+          type: string
+          format: date-time
+        reason:
+          type: string
+        trace:
+          type: string
+        selected:
+          type: array
+          items:
+            type: object
+            properties:
+              candidate:
+                type: string
+                format: uuid
+              rank:
+                type: integer
+                minimum: 1
+            required:
+            - candidate
+            - rank
+          minItems: 0
+          maxItems: 1500
+      required:
+      - type
+      - schemaVersion
+      - exam
+      - revision
+      - releasedAt
+      - reason
+      - trace
+      - selected
+    Result:
+      type: object
+      properties:
+        version:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        kind:
+          type: string
+          enum:
+          - provisional
+          - final
+        reason:
+          type: string
+        publishedAt:
+          type: string
+          format: date-time
+        method:
+          type: string
+        candidate:
+          type: string
+          format: uuid
+        shift:
+          type: integer
+          minimum: 1
+          maximum: 3
+        sha:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        raw:
+          type: number
+        normalised:
+          type: number
+        rank:
+          type: integer
+          minimum: 1
+        correct:
+          type: integer
+          minimum: 0
+          maximum: 150
+        wrong:
+          type: integer
+          minimum: 0
+          maximum: 150
+        blank:
+          type: integer
+          minimum: 0
+          maximum: 150
+        selected:
+          type: boolean
+        current:
+          type: boolean
+        differences:
+          type: array
+          items:
+            type: object
+            properties:
+              question:
+                type: integer
+                minimum: 1
+                maximum: 150
+              before:
+                type: array
+                items:
+                  type: string
+                  enum:
+                  - A
+                  - B
+                  - C
+                  - D
+              after:
+                type: array
+                items:
+                  type: string
+                  enum:
+                  - A
+                  - B
+                  - C
+                  - D
+              delta:
+                type: number
+            required:
+            - question
+            - before
+            - after
+            - delta
+        history:
+          type: array
+          items:
+            type: object
+            properties:
+              version:
+                type: integer
+                minimum: 1
+                maximum: 1000
+              kind:
+                type: string
+                enum:
+                - provisional
+                - final
+              reason:
+                type: string
+              publishedAt:
+                type: string
+                format: date-time
+              method:
+                type: string
+            required:
+            - version
+            - kind
+            - reason
+            - publishedAt
+            - method
+      required:
+      - version
+      - kind
+      - reason
+      - publishedAt
+      - method
+      - candidate
+      - shift
+      - sha
+      - raw
+      - normalised
+      - rank
+      - correct
+      - wrong
+      - blank
+      - selected
+      - current
+      - differences
+      - history
+  responses:
+    RequestError:
+      description: Error, including invalid input, unauthorised access, a missing record or conflicting state.
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: false
-            properties:
-              timeout: {type: boolean, default: false}
-  responses:
-    Capture:
-      description: Stable captured receipt
-      content:
-        application/json:
-          schema: {$ref: '#/components/schemas/Receipt'}
-  schemas:
-    Code: {type: string, pattern: '^[A-Z0-9-]{1,24}$'}
-    Mask:
-      type: integer
-      minimum: 0
-      maximum: 3
-      description: Ground floor is bit 1 and scribe is bit 2
-    Application:
-      type: object
-      required: [id, needs, preferences, waived]
-      properties:
-        id: {type: string, format: uuid}
-        needs: {$ref: '#/components/schemas/Mask'}
-        preferences:
-          type: array
-          minItems: 3
-          maxItems: 3
-          uniqueItems: true
-          items: {$ref: '#/components/schemas/Code'}
-        waived: {type: boolean}
-    Pool:
-      type: object
-      additionalProperties: false
-      required: [id, center, district, shift, capabilities, capacity]
-      properties:
-        id: {$ref: '#/components/schemas/Code'}
-        center: {$ref: '#/components/schemas/Code'}
-        district: {$ref: '#/components/schemas/Code'}
-        shift: {type: integer, minimum: 1, maximum: 3}
-        capabilities: {$ref: '#/components/schemas/Mask'}
-        capacity: {type: integer, minimum: 1, maximum: 1200}
-    Receipt:
-      type: object
-      additionalProperties: false
-      required: [applicantId, reference, status, amountPaise]
-      properties:
-        applicantId: {type: string, format: uuid}
-        reference: {type: string, format: uuid}
-        status: {const: captured}
-        amountPaise: {const: 50000}
+            $ref: '#/components/schemas/Error'
