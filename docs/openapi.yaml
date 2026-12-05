@@ -1,0 +1,264 @@
+openapi: 3.1.0
+info:
+  title: ParikshaHub local APIs
+  version: 0.1.0
+servers:
+  - url: http://127.0.0.1:3000
+    description: Applications
+security:
+  - operator: []
+paths:
+  /health:
+    get:
+      operationId: checkHealth
+      summary: Check service health
+      servers:
+        - url: http://127.0.0.1:3000
+        - url: http://127.0.0.1:3001
+        - url: http://127.0.0.1:3002
+      security: []
+      responses:
+        '200': {description: Service and database ready}
+        '500': {description: Database not ready}
+  /applications:
+    post:
+      operationId: createApplication
+      summary: Create a synthetic application
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Application'}
+      responses:
+        '201': {description: Application created}
+        '400': {description: Invalid input}
+        '409': {description: Application ID already present}
+  /applications/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      operationId: getApplication
+      summary: Read application and payment state
+      responses:
+        '200':
+          description: Application and current payment reference
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Application'}
+                  - type: object
+                    properties:
+                      submittedAt: {type: string, format: date-time}
+                      reference: {type: [string, 'null'], format: uuid}
+        '404': {description: Application missing}
+  /applications/{id}/pay:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    post:
+      operationId: captureApplicationFee
+      summary: Request a simulated fee capture
+      requestBody: {$ref: '#/components/requestBodies/SimulatedTimeout'}
+      responses:
+        '200': {description: 'Existing or confirmed capture, or application exempt from payment'}
+        '400': {description: Invalid capture options}
+        '202': {description: Capture outcome unknown}
+        '404': {description: Application missing}
+        '502': {description: Gateway request failed}
+  /applications/{id}/reconcile:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    post:
+      operationId: reconcilePayment
+      summary: Reconcile payment against gateway state
+      responses:
+        '200': {description: Capture reconciled or already exempt}
+        '202': {description: Gateway has no authoritative capture}
+        '404': {description: Application missing}
+        '502': {description: Gateway request failed}
+  /payment-callback:
+    post:
+      operationId: receivePaymentCallback
+      summary: Accept a signed gateway receipt
+      security:
+        - gatewaySignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Receipt'}
+      responses:
+        '200': {description: Acknowledges capture or replay}
+        '400': {description: Invalid receipt}
+        '401': {description: Invalid signature}
+        '404': {description: Application missing}
+        '409': {description: Waived application or conflicting capture}
+  /captures/{id}:
+    servers: &gateway
+      - url: http://127.0.0.1:3001
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    post:
+      operationId: simulateCapture
+      summary: Record or replay a simulated capture
+      requestBody: {$ref: '#/components/requestBodies/SimulatedTimeout'}
+      responses:
+        '200': {$ref: '#/components/responses/Capture'}
+        '504': {description: Simulated response timeout after recording the capture}
+    get:
+      operationId: getCapture
+      summary: Read the simulated gateway capture
+      responses:
+        '200': {$ref: '#/components/responses/Capture'}
+        '404': {description: Capture missing}
+  /captures/{id}/deliver:
+    servers: *gateway
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    post:
+      operationId: deliverCapture
+      summary: Deliver or replay the signed callback
+      responses:
+        '200': {description: Callback accepted}
+        '404': {description: Capture or application missing}
+        '409': {description: Callback conflicts with application state}
+  /eligible-count:
+    servers: &allocation
+      - url: http://127.0.0.1:3002
+    get:
+      operationId: countEligible
+      summary: Count candidates eligible for allocation
+      responses:
+        '200':
+          description: Current eligible candidate count
+          content:
+            application/json:
+              schema: {type: object, properties: {count: {type: integer}}}
+  /eligible/{id}:
+    servers: *allocation
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      operationId: getEligibility
+      summary: Check roster membership
+      responses:
+        '200': {description: Candidate present in the allocation roster}
+        '404': {description: Candidate absent from the allocation roster}
+  /allocation-runs:
+    servers: *allocation
+    post:
+      operationId: requestAllocation
+      summary: Queue an immutable draft allocation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, expectedCount, pools]
+              properties:
+                id: {type: string, format: uuid}
+                expectedCount: {type: integer, minimum: 1, maximum: 1000000}
+                pools:
+                  type: array
+                  minItems: 1
+                  maxItems: 5400
+                  items: {$ref: '#/components/schemas/Pool'}
+      responses:
+        '202': {description: Draft run accepted or identical request replayed}
+        '400': {description: Invalid roster count or seat inventory}
+        '409': {description: Run ID already binds a different request}
+  /allocation-runs/{id}:
+    servers: *allocation
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      operationId: getAllocationRun
+      summary: Read the draft allocation summary
+      responses:
+        '200':
+          description: Digest and counts are null until the draft commits
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: string, format: uuid}
+                  digest: {type: [string, 'null']}
+                  allocatedCount: {type: [integer, 'null']}
+                  waitingCount: {type: [integer, 'null']}
+        '404': {description: Run missing}
+  /allocation-runs/{id}/seats/{candidate}:
+    servers: *allocation
+    parameters:
+      - {$ref: '#/components/parameters/Id'}
+      - {name: candidate, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getAssignedSeat
+      summary: Read an assigned seat within a draft
+      responses:
+        '200':
+          description: Candidate assignment within the requested draft
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  poolId: {type: string}
+                  ordinal: {type: integer, minimum: 1}
+        '404': {description: No assignment for the candidate in this draft}
+components:
+  securitySchemes:
+    operator: {type: http, scheme: bearer}
+    gatewaySignature: {type: apiKey, in: header, name: X-Gateway-Signature}
+  parameters:
+    Id: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+  requestBodies:
+    SimulatedTimeout:
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            properties:
+              timeout: {type: boolean, default: false}
+  responses:
+    Capture:
+      description: Stable captured receipt
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Receipt'}
+  schemas:
+    Code: {type: string, pattern: '^[A-Z0-9-]{1,24}$'}
+    Mask:
+      type: integer
+      minimum: 0
+      maximum: 3
+      description: Ground floor is bit 1 and scribe is bit 2
+    Application:
+      type: object
+      required: [id, needs, preferences, waived]
+      properties:
+        id: {type: string, format: uuid}
+        needs: {$ref: '#/components/schemas/Mask'}
+        preferences:
+          type: array
+          minItems: 3
+          maxItems: 3
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/Code'}
+        waived: {type: boolean}
+    Pool:
+      type: object
+      additionalProperties: false
+      required: [id, center, district, shift, capabilities, capacity]
+      properties:
+        id: {$ref: '#/components/schemas/Code'}
+        center: {$ref: '#/components/schemas/Code'}
+        district: {$ref: '#/components/schemas/Code'}
+        shift: {type: integer, minimum: 1, maximum: 3}
+        capabilities: {$ref: '#/components/schemas/Mask'}
+        capacity: {type: integer, minimum: 1, maximum: 1200}
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [applicantId, reference, status, amountPaise]
+      properties:
+        applicantId: {type: string, format: uuid}
+        reference: {type: string, format: uuid}
+        status: {const: captured}
+        amountPaise: {const: 50000}
