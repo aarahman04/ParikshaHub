@@ -1,0 +1,93 @@
+x-runtime: &runtime
+  build: .
+  image: parikshahub-local
+  init: true
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+x-applications: &applications
+  SERVICE: applications
+  DATABASE_URL: postgres://applications:local-applications@postgres/applications
+  REDIS_HOST: redis
+  GATEWAY_URL: http://gateway:3000
+
+x-allocation: &allocation
+  SERVICE: allocation
+  DATABASE_URL: postgres://allocation:local-allocation@postgres/allocation
+  REDIS_HOST: redis
+
+services:
+  postgres:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_PASSWORD: local-admin
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./infra/local-databases.sql:/docker-entrypoint-initdb.d/01-databases.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  redis:
+    image: redis:7-bookworm
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - broker:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  applications:
+    <<: *runtime
+    environment: *applications
+    ports: ["127.0.0.1:3000:3000"]
+  gateway:
+    <<: *runtime
+    environment:
+      SERVICE: gateway
+      DATABASE_URL: postgres://gateway:local-gateway@postgres/gateway
+      APPLICATIONS_URL: http://applications:3000
+    ports: ["127.0.0.1:3001:3000"]
+  allocation:
+    <<: *runtime
+    environment: *allocation
+    ports: ["127.0.0.1:3002:3000"]
+  application-relay:
+    <<: *runtime
+    environment:
+      <<: *applications
+      MODE: relay
+  allocation-relay:
+    <<: *runtime
+    environment:
+      <<: *allocation
+      MODE: relay
+  eligibility-worker:
+    <<: *runtime
+    environment:
+      <<: *allocation
+      MODE: eligibility-worker
+  allocation-worker:
+    <<: *runtime
+    environment:
+      <<: *allocation
+      MODE: allocation-worker
+  checks:
+    build:
+      context: .
+      target: build
+    profiles: ["checks"]
+    environment:
+      APPLICATIONS_URL: http://applications:3000
+      GATEWAY_URL: http://gateway:3000
+      ALLOCATION_URL: http://allocation:3000
+    command: ["node", "--test", "dist/test/allocate.test.js"]
+
+volumes:
+  database:
+  broker:
