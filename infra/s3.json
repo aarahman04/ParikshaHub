@@ -1,0 +1,9 @@
+{
+  "identities": [
+    {
+      "name": "local-objects",
+      "credentials": [{"accessKey": "local-objects", "secretKey": "local-objects-demo"}],
+      "actions": ["Admin", "Read", "Write", "List"]
+    }
+  ]
+}

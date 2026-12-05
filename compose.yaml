@@ -1,23 +1,48 @@
-x-runtime: &runtime
-  build: .
-  image: parikshahub-local
-  init: true
-  depends_on:
-    postgres:
-      condition: service_healthy
-    redis:
-      condition: service_healthy
+name: pariksha-mini
 
-x-applications: &applications
-  SERVICE: applications
-  DATABASE_URL: postgres://applications:local-applications@postgres/applications
+x-runtime: &runtime
+  image: pariksha-mini:local
+  pull_policy: never
+  init: true
+  restart: unless-stopped
+  depends_on:
+    postgres: {condition: service_healthy}
+    redis: {condition: service_healthy}
+
+x-common: &common
   REDIS_HOST: redis
   GATEWAY_URL: http://gateway:3000
+  OBJECT_URL: http://objects:8333
+  PUBLIC_URL: http://localhost:4178
+  ALLOW_FAULTS: "true"
+
+x-applications: &applications
+  <<: *common
+  SERVICE: applications
+  DATABASE_URL: postgres://applications:local-applications@postgres/applications
 
 x-allocation: &allocation
+  <<: *common
   SERVICE: allocation
   DATABASE_URL: postgres://allocation:local-allocation@postgres/allocation
-  REDIS_HOST: redis
+
+x-scoring: &scoring
+  <<: *common
+  SERVICE: scoring
+  DATABASE_URL: postgres://scoring:local-scoring@postgres/scoring
+
+x-results: &results
+  <<: *common
+  SERVICE: results
+  DATABASE_URL: postgres://results:local-results@postgres/results
+
+x-checks: &checks
+  <<: *common
+  APPLICATIONS_URL: http://applications:3000
+  ALLOCATION_URL: http://allocation:3000
+  SCORING_URL: http://scoring:3000
+  RESULTS_URL: http://results:3000
+  PORTAL_URL: http://portal:4178
 
 services:
   postgres:
@@ -27,6 +52,7 @@ services:
     volumes:
       - database:/var/lib/postgresql/data
       - ./infra/local-databases.sql:/docker-entrypoint-initdb.d/01-databases.sql:ro
+      - ./infra/extend-databases.sql:/docker-entrypoint-initdb.d/02-databases.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
       interval: 2s
@@ -42,52 +68,97 @@ services:
       interval: 2s
       timeout: 2s
       retries: 30
+  objects:
+    image: chrislusf/seaweedfs:4.00
+    command: ["server", "-dir=/data", "-filer", "-s3", "-s3.config=/etc/seaweed-s3.json", "-ip=objects",
+      "-ip.bind=0.0.0.0", "-master.telemetry=false", "-master.volumePreallocate=false", "-volume.max=16",
+      "-volume.minFreeSpace=500MB", "-master.volumeSizeLimitMB=512"]
+    volumes:
+      - object-data:/data
+      - ./infra/s3.json:/etc/seaweed-s3.json:ro
+  portal:
+    <<: *runtime
+    build: .
+    pull_policy: build
+    command: ["node", "dist/src/web-server.js"]
+    ports: ["127.0.0.1:4178:4178"]
   applications:
     <<: *runtime
     environment: *applications
-    ports: ["127.0.0.1:3000:3000"]
   gateway:
     <<: *runtime
     environment:
+      <<: *common
       SERVICE: gateway
       DATABASE_URL: postgres://gateway:local-gateway@postgres/gateway
       APPLICATIONS_URL: http://applications:3000
-    ports: ["127.0.0.1:3001:3000"]
   allocation:
     <<: *runtime
     environment: *allocation
-    ports: ["127.0.0.1:3002:3000"]
+  scoring:
+    <<: *runtime
+    environment: *scoring
+  results:
+    <<: *runtime
+    environment: *results
   application-relay:
     <<: *runtime
-    environment:
-      <<: *applications
-      MODE: relay
+    environment: {<<: *applications, MODE: relay}
   allocation-relay:
     <<: *runtime
-    environment:
-      <<: *allocation
-      MODE: relay
+    environment: {<<: *allocation, MODE: relay}
+  scoring-relay:
+    <<: *runtime
+    environment: {<<: *scoring, MODE: relay}
+  results-relay:
+    <<: *runtime
+    environment: {<<: *results, MODE: relay}
   eligibility-worker:
     <<: *runtime
-    environment:
-      <<: *allocation
-      MODE: eligibility-worker
+    environment: {<<: *allocation, MODE: eligibility-worker}
   allocation-worker:
     <<: *runtime
-    environment:
-      <<: *allocation
-      MODE: allocation-worker
+    environment: {<<: *allocation, MODE: allocation-worker}
+  card-worker:
+    <<: *runtime
+    environment: {<<: *allocation, MODE: card-worker}
+  scan-worker:
+    <<: *runtime
+    environment: {<<: *scoring, MODE: scan-worker}
+  score-worker:
+    <<: *runtime
+    environment: {<<: *scoring, MODE: score-worker}
+  snapshot-worker:
+    <<: *runtime
+    environment: {<<: *results, MODE: snapshot-worker}
+  scheduler:
+    <<: *runtime
+    environment: {<<: *results, MODE: dispatch}
+  notification-worker:
+    <<: *runtime
+    environment: {<<: *results, MODE: notification-worker}
+  storage-init:
+    <<: *runtime
+    restart: "no"
+    environment: *common
+    depends_on: [objects]
+    command: ["node", "dist/src/storage-init.js"]
+  seed:
+    <<: *runtime
+    restart: "no"
+    environment: *checks
+    depends_on:
+      storage-init: {condition: service_completed_successfully}
+      portal: {condition: service_started}
+    command: ["node", "dist/test/workflows.js", "seed"]
   checks:
-    build:
-      context: .
-      target: build
+    <<: *runtime
+    restart: "no"
     profiles: ["checks"]
-    environment:
-      APPLICATIONS_URL: http://applications:3000
-      GATEWAY_URL: http://gateway:3000
-      ALLOCATION_URL: http://allocation:3000
-    command: ["node", "--test", "dist/test/allocate.test.js"]
+    environment: *checks
+    command: ["node", "--test", "dist/test/allocate.test.js", "dist/test/omr.test.js"]
 
 volumes:
   database:
   broker:
+  object-data:

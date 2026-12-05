@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import pg from 'pg'
+import { readdir, readFile } from 'node:fs/promises'
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })
 export const db = drizzle(pool)
@@ -37,6 +38,8 @@ const initial = {
     );
     ${outbox}
   `,
+  scoring: '',
+  results: '',
   allocation: `
     CREATE TABLE eligible_candidates (
       id uuid PRIMARY KEY,
@@ -77,10 +80,21 @@ export async function migrate(service: Service) {
   await db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(718363)`)
     await tx.execute(sql`CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)`)
-    const versions = await tx.execute(sql`SELECT version FROM schema_migrations WHERE version = 1`)
-    if (versions.rows.length === 0) {
+    const files = (await readdir('migrations')).filter(file => file.startsWith(`${service}-`)).sort()
+    const migrations = files.map(file => ({ file, version: Number(file.slice(service.length + 1, -4)) }))
+    const { rows } = await tx.execute<{ version: number }>(sql`SELECT version FROM schema_migrations`)
+    const applied = new Set(rows.map(row => row.version))
+    if (initial[service] && !applied.has(1)) {
       await tx.execute(sql.raw(initial[service]))
       await tx.execute(sql`INSERT INTO schema_migrations VALUES (1)`)
+      applied.add(1)
+    }
+    for (const { file, version } of migrations) {
+      if (applied.has(version)) continue
+      if (!Number.isInteger(version) || version !== applied.size + 1) throw new Error(`Invalid migration order: ${file}`)
+      await tx.execute(sql.raw(await readFile(`migrations/${file}`, 'utf8')))
+      await tx.execute(sql`INSERT INTO schema_migrations VALUES (${version})`)
+      applied.add(version)
     }
   })
 }

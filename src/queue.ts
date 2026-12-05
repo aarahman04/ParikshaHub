@@ -1,11 +1,20 @@
 import { Queue, Worker } from 'bullmq'
+import type { WorkerOptions } from 'bullmq'
 import { sql } from 'drizzle-orm'
 import { setTimeout as delay } from 'node:timers/promises'
 import { db } from './db.js'
 
 export const eligibleTopic = 'candidate-eligible-v1'
 export const allocationTopic = 'allocation-requested-v1'
-const topics = [eligibleTopic, allocationTopic]
+export const intakeClosedTopic = 'intake-closed-v1'
+export const cardTopic = 'card-requested-v1'
+export const rosterTopic = 'roster-frozen-v1'
+export const sheetTopic = 'sheet-uploaded-v1'
+export const scoreTopic = 'score-requested-v1'
+export const snapshotTopic = 'snapshot-ready-v1'
+export const departmentTopic = 'department-selection-v1'
+export const notificationTopic = 'notification-requested-v1'
+const topics = [eligibleTopic, allocationTopic, intakeClosedTopic, cardTopic, rosterTopic, sheetTopic, scoreTopic, snapshotTopic, notificationTopic, departmentTopic, 'objection-refund-v1']
 const connection = { host: process.env.REDIS_HOST ?? 'localhost', port: 6379 }
 
 export async function relay() {
@@ -20,7 +29,10 @@ export async function relay() {
         for (const { id, topic, body } of rows) {
           const queue = queues.get(topic)
           if (!queue) throw new Error(`Unknown topic ${topic}`)
-          await queue.add(topic, body, { jobId: id, attempts: 10, backoff: { type: 'exponential', delay: 500 } })
+          const retries = topic === departmentTopic ?
+            { attempts: 1200, backoff: { type: 'fixed', delay: process.env.ALLOW_FAULTS === 'true' ? 1000 : 120000 } } :
+            { attempts: 10, backoff: { type: 'exponential', delay: 500 } }
+          await queue.add(topic, body, { jobId: id, ...retries, priority: (body as { priority?: number })?.priority ?? 10 })
           await tx.execute(sql`UPDATE outbox SET relayed_at = now() WHERE id = ${id}`)
         }
         return rows.length
@@ -33,11 +45,15 @@ export async function relay() {
   }
 }
 
-export function consume(topic: string, handler: (body: unknown) => Promise<void>) {
-  const worker = new Worker(topic, async job => handler(job.data), { connection })
-  worker.on('failed', (job, error) => console.error(topic, job?.id, job?.attemptsMade, error.message))
+const activeWorkers = new Set<Worker>()
+
+export function consume(topic: string, handler: (body: unknown) => Promise<void>, options: Omit<WorkerOptions, 'connection'> = {}) {
+  const worker = new Worker(topic, async job => handler(job.data), { connection, ...options })
+  worker.on('failed', (job, error) => console.error(topic, { job: job?.id, trace: job?.data?.trace,
+    attempt: job?.attemptsMade, error: error.cause instanceof Error ? error.cause.message : error.message.split('\n')[0] }))
   worker.on('error', error => console.error(topic, error))
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-    process.once(signal, () => void worker.close().then(() => process.exit()))
+  if (!activeWorkers.size) for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.once(signal, () => void Promise.all([...activeWorkers].map(item => item.close())).then(() => process.exit()))
   }
+  activeWorkers.add(worker)
 }

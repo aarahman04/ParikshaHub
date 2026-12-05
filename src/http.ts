@@ -1,7 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import type { Request, Response, NextFunction } from 'express'
 import { z } from 'zod'
-import { id } from './model.js'
+const id = z.uuid()
 
 export const operatorToken = process.env.OPERATOR_TOKEN ?? 'local-demo-operator'
 const gatewayKey = process.env.GATEWAY_KEY ?? 'local-demo-gateway'

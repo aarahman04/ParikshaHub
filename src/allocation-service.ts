@@ -3,19 +3,25 @@ import { sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, enqueue } from './db.js'
 import { operator } from './http.js'
+import { examId, trace } from './portal-auth.js'
 import { allocate } from './allocate.js'
 import { eligible, id, runRequest } from './model.js'
 import type { Candidate, RunRequest } from './model.js'
-import { allocationTopic, consume, eligibleTopic } from './queue.js'
+import { allocationTopic, consume, eligibleTopic, intakeClosedTopic } from './queue.js'
 
-const allocationRequested = z.object({ runId: id })
+const allocationRequested = z.object({ runId: id, trace: z.string().optional() })
 
 export function consumeEligibility() {
+  consume(intakeClosedTopic, async body => {
+    const value = z.object({ exam: examId, expected: z.number().int().positive() }).parse(body)
+    await db.execute(sql`INSERT INTO closed_intakes VALUES (${value.exam}, ${value.expected}) ON CONFLICT DO NOTHING`)
+  })
   consume(eligibleTopic, async body => {
     const value = eligible.parse(body)
     await db.execute(sql`
-      INSERT INTO eligible_candidates (id, preferences, needs, submitted_at)
-      VALUES (${value.id}, ${JSON.stringify(value.preferences)}::jsonb, ${value.needs}, ${value.submittedAt})
+      INSERT INTO eligible_candidates (id, preferences, needs, submitted_at, exam, profile)
+      VALUES (${value.id}, ${JSON.stringify(value.preferences)}::jsonb, ${value.needs}, ${value.submittedAt},
+        ${value.exam ?? 'legacy'}, ${JSON.stringify(value.profile ?? null)}::jsonb)
       ON CONFLICT (id) DO NOTHING
     `)
   })
@@ -33,7 +39,7 @@ export function consumeAllocation() {
       const { rows: candidates } = await tx.execute<Candidate>(sql`
         SELECT id, needs, preferences,
           to_char(submitted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "submittedAt"
-        FROM eligible_candidates LIMIT ${run.input.expectedCount + 1}
+        FROM eligible_candidates WHERE exam = ${run.input.exam ?? 'legacy'} LIMIT ${run.input.expectedCount + 1}
       `)
       if (candidates.length !== run.input.expectedCount) {
         throw new Error(`expected ${run.input.expectedCount} eligible candidates, got ${candidates.length}`)
@@ -65,9 +71,10 @@ export function consumeAllocation() {
 export function allocationRoutes() {
   const routes = Router()
   routes.use(operator)
-  routes.get('/eligible-count', async (_req, res) => {
+  routes.get('/eligible-count', async (req, res) => {
+    const exam = examId.parse(req.query.exam ?? 'legacy')
     const { rows: [result] } = await db.execute<{ count: number }>(sql`
-      SELECT count(*)::int AS count FROM eligible_candidates
+      SELECT count(*)::int AS count FROM eligible_candidates WHERE exam = ${exam}
     `)
     res.json(result)
   })
@@ -88,7 +95,7 @@ export function allocationRoutes() {
         ON CONFLICT (id) DO NOTHING RETURNING id
       `)
       if (created.rows.length) {
-        await enqueue(tx, allocationTopic, { runId: request.id })
+        await enqueue(tx, allocationTopic, { runId: request.id, trace: trace(req) })
         return 202
       }
       const { rows: [previous] } = await tx.execute<{ same: boolean }>(sql`

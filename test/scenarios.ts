@@ -7,6 +7,7 @@ const applications = process.env.APPLICATIONS_URL ?? 'http://127.0.0.1:3000'
 const gateway = process.env.GATEWAY_URL ?? 'http://127.0.0.1:3001'
 const allocation = process.env.ALLOCATION_URL ?? 'http://127.0.0.1:3002'
 const [scenario = 'all', seed = 'default'] = process.argv.slice(2)
+const exam = `legacy-${createHash('sha256').update(seed).digest('hex').slice(0, 12)}`
 const preferences = ['A', 'B', 'C']
 const headers = { authorization: `Bearer ${operatorToken}`, 'content-type': 'application/json' }
 
@@ -36,7 +37,7 @@ async function payment() {
   const id = fixtureId('payment')
   const candidate = `${applications}/applications/${id}`
   const capture = `${gateway}/captures/${id}`
-  const created = await call(`${applications}/applications`, 'POST', { id, preferences, needs: 0, waived: false })
+  const created = await call(`${applications}/applications`, 'POST', { id, exam, preferences, needs: 0, waived: false })
   assert.ok([201, 409].includes(created.status))
   const first = await call(`${candidate}/pay`, 'POST', { timeout: true })
   if (created.status === 201) {
@@ -66,7 +67,7 @@ async function payment() {
   const queryApplicant = `${applications}/applications/${queryId}`
   const queryCapture = `${gateway}/captures/${queryId}`
   const queryCreated = await call(`${applications}/applications`, 'POST', {
-    id: queryId, preferences, needs: 0, waived: false,
+    id: queryId, exam, preferences, needs: 0, waived: false,
   })
   assert.ok([201, 409].includes(queryCreated.status))
   if (queryCreated.status === 201) {
@@ -86,14 +87,14 @@ async function payment() {
 async function seats() {
   const fixtures = [0, 1, 2, 3, 0, 0].map((needs, index) => ({ id: fixtureId(`seat-${index}`), needs }))
   for (const person of fixtures) {
-    const created = await call(`${applications}/applications`, 'POST', { ...person, preferences, waived: true })
+    const created = await call(`${applications}/applications`, 'POST', { ...person, exam, preferences, waived: true })
     assert.ok([201, 409].includes(created.status))
     await until('waived application eligibility', () => call(`${allocation}/eligible/${person.id}`), value => value.status === 200)
     const paid = await call(`${applications}/applications/${person.id}/pay`, 'POST')
     assert.equal(paid.body.status, 'waived')
     assert.equal((await call(`${gateway}/captures/${person.id}`)).status, 404)
   }
-  const expectedCount = (await call(`${allocation}/eligible-count`)).body.count
+  const expectedCount = (await call(`${allocation}/eligible-count?exam=${exam}`)).body.count
   const inventory = [
     { id: 'A0', center: 'A', district: 'A', shift: 1, capabilities: 0, capacity: 3 },
     { id: 'A1', center: 'A', district: 'A', shift: 1, capabilities: 1, capacity: 1 },
@@ -104,7 +105,7 @@ async function seats() {
   const endpoint = `${allocation}/allocation-runs`
   async function run(label: string, pools: typeof inventory) {
     const id = fixtureId(label)
-    const input = { id, expectedCount, pools }
+    const input = { id, exam, expectedCount, pools }
     const duplicates = await Promise.all([call(endpoint, 'POST', input), call(endpoint, 'POST', input)])
     assert.ok(duplicates.every(value => value.status === 202))
     const finished = await until(label, () => call(`${endpoint}/${id}`), value => Boolean(value.body.digest))
