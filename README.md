@@ -11,7 +11,7 @@ You need **Git** and **Docker Desktop** (running, with about 4 GB of memory for 
 Open a terminal (in VS Code: **Terminal → New Terminal**, or Ctrl+`) and run:
 
 ```sh
-git clone <repository-url> ParikshaHub
+git clone https://github.com/aarahman04/ParikshaHub.git
 cd ParikshaHub
 docker compose up -d --build
 ```
