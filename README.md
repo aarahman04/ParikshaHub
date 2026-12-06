@@ -103,4 +103,4 @@ Each shift sits a different paper, so answers are marked against the key for the
 - [Events and queues](docs/events.md)
 - [Operations and measured load](docs/operations.md)
 
-Not deployed: the brief's follow-up allows a local, scaled-down run. Walkthrough video: _link to be added_.
+Not deployed: the brief's follow-up allows a local, scaled-down run. Walkthrough video: [docs/walkthrough.mp4](docs/walkthrough.mp4) (6 minutes).
