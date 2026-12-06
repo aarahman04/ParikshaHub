@@ -55,32 +55,42 @@ export function allocate(candidates: Candidate[], inventory: Pool[]) {
   waiting = waiting.filter(candidate =>
     !fallback.some(district => place(candidate, districts.get(district)!)),
   )
-  // Last resort before waiting: free a compatible seat by moving its latest, most flexible occupant
-  // to another district. shortcut: one cross-district hop only; chains of moves are not searched.
-  const order = (person: Candidate, skip: string) =>
-    [...new Set([...person.preferences, ...fallback])].filter(name => name !== skip && districts.has(name))
-  const spare = [...districts.values()].some(buckets => buckets.some(bucket => bucket && bucket.count < bucket.capacity))
-  if (spare) waiting = waiting.filter(candidate => !order(candidate, '').some(district => {
-    const buckets = districts.get(district)!
-    return compatible[candidate.needs].some(mask => {
-      const bucket = buckets[mask]
-      if (!bucket) return false
-      return bucket.assigned.some(group => {
-        const occupant = group.at(-1)
-        if (!occupant) return false
-        group.pop()
-        bucket.count--
-        if (order(occupant, district).some(other => place(occupant, districts.get(other)!))) {
-          bucket.assigned[candidate.needs].push(candidate)
+  // Last resort before waiting: an augmenting path. Free a compatible seat by moving its occupant, who may in turn
+  // displace someone else, across any districts. Each (district, seat kind) is tried at most once per search, so this
+  // finds a seat whenever one exists (it is the standard matching argument) and stays linear in the number of seat kinds.
+  const order = (person: Candidate) => [...new Set([...person.preferences, ...fallback])].filter(name => districts.has(name))
+  function augment(person: Candidate, visited: Set<string>): boolean {
+    for (const district of order(person)) {
+      const buckets = districts.get(district)!
+      for (const mask of compatible[person.needs]) {
+        const bucket = buckets[mask]
+        const key = `${district}/${mask}`
+        if (!bucket || visited.has(key)) continue
+        visited.add(key)
+        if (bucket.count < bucket.capacity) {
+          bucket.assigned[person.needs].push(person)
           bucket.count++
           return true
         }
-        group.push(occupant)
-        bucket.count++
-        return false
-      })
-    })
-  }))
+        // Occupants with the same needs have the same alternatives, so trying the latest of each group is enough.
+        for (const group of bucket.assigned) {
+          const occupant = group.at(-1)
+          if (!occupant) continue
+          group.pop()
+          bucket.count--
+          if (augment(occupant, visited)) {
+            bucket.assigned[person.needs].push(person)
+            bucket.count++
+            return true
+          }
+          group.push(occupant)
+          bucket.count++
+        }
+      }
+    }
+    return false
+  }
+  waiting = waiting.filter(candidate => !augment(candidate, new Set()))
 
   const seats: Seat[] = []
   const digest = createHash('sha256')

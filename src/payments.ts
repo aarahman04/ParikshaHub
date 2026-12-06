@@ -18,25 +18,34 @@ const applicationsUrl = process.env.APPLICATIONS_URL ?? 'http://localhost:3000'
 const captureOptions = z.object({ timeout: z.boolean().default(false) }).strict()
 const captureColumns = sql`applicant_id AS "applicantId", reference,
   'captured' AS status, amount_paise AS "amountPaise"`
-type Applicant = Omit<Candidate, 'submittedAt' | 'exam' | 'profile'> & { submittedAt: string; waived: boolean; lapsed: boolean; reference: string | null; exam: string; profile: Candidate['profile'] | null }
+type Applicant = Omit<Candidate, 'submittedAt' | 'exam' | 'profile'> & { submittedAt: string; waived: boolean; lapsed: boolean; reference: string | null; exam: string; profile: Candidate['profile'] | null; lateRefund: boolean }
 const applicantColumns = sql`id, preferences, needs, waived, exam, profile, capture_reference AS reference, lapsed_at IS NOT NULL AS lapsed,
+  late_refund_at IS NOT NULL AS "lateRefund",
   to_char(submitted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "submittedAt"`
 
 async function confirm(payment: Receipt, traceId: string): Promise<200 | 404 | 409> {
-  return db.transaction(async tx => {
+  const outcome = await db.transaction(async tx => {
     const { rows: [applicant] } = await tx.execute<Applicant>(sql`
       SELECT ${applicantColumns} FROM applications WHERE id = ${payment.applicantId} FOR UPDATE
     `)
     if (!applicant) return 404
-    if (applicant.waived || applicant.lapsed || (applicant.reference && applicant.reference !== payment.reference)) return 409
+    // Money taken after the fee cutoff is returned rather than kept against a lapsed application.
+    if (applicant.lapsed) return 'refund' as const
+    if (applicant.waived || (applicant.reference && applicant.reference !== payment.reference)) return 409
     if (applicant.reference) return 200
     await tx.execute(sql`
       UPDATE applications SET capture_reference = ${payment.reference} WHERE id = ${applicant.id}
     `)
     const { id, preferences, needs, submittedAt, exam, profile } = applicant
     await enqueue(tx, eligibleTopic, { id, preferences, needs, submittedAt, exam, profile: profile ?? undefined, trace: traceId })
-    return 200
+    return 200 as const
   })
+  if (outcome !== 'refund') return outcome
+  const refund = await fetch(`${gatewayUrl}/captures/${payment.applicantId}/refund`, { method: 'POST',
+    headers: { ...upstreamHeaders, 'x-trace-id': traceId }, signal: AbortSignal.timeout(5000) }).catch(() => undefined)
+  if (refund?.ok) await db.execute(sql`UPDATE applications SET late_refund_at = COALESCE(late_refund_at, now()) WHERE id = ${payment.applicantId}`)
+  else console.warn('late capture refund failed; the next callback or reconcile retries it', { applicant: payment.applicantId })
+  return 409
 }
 
 /** Asks the gateway whether a pending applicant was charged and records it. Throws when the gateway cannot answer. */
@@ -81,6 +90,13 @@ export function gatewayRoutes() {
       SELECT ${captureColumns} FROM captures WHERE applicant_id = ${id.parse(req.params.id)}
     `)
     if (payment) res.json(payment)
+    else res.status(404).json({ error: 'capture not found' })
+  })
+
+  routes.post('/captures/:id/refund', async (req, res) => {
+    const { rows: [refund] } = await db.execute(sql`UPDATE captures SET refunded_at = COALESCE(refunded_at, now())
+      WHERE applicant_id = ${id.parse(req.params.id)} RETURNING refunded_at AS "refundedAt"`)
+    if (refund) res.json(refund)
     else res.status(404).json({ error: 'capture not found' })
   })
 
@@ -131,7 +147,7 @@ export function applicationRoutes() {
     const { rows } = await db.execute(sql`SELECT id, profile->>'name' AS name,
       to_char(submitted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "submittedAt"
       FROM applications WHERE exam=${exam} AND NOT waived AND capture_reference IS NULL AND lapsed_at IS NULL
-      ORDER BY submitted_at, id LIMIT 200`)
+      ORDER BY submitted_at, id LIMIT 1500`)
     res.json(rows)
   })
   routes.post('/applications/:id/waiver', operator, async (req, res) => {
@@ -156,19 +172,17 @@ export function applicationRoutes() {
   routes.post('/cycles/:exam/close', operator, async (req, res) => {
     const exam = examId.parse(req.params.exam)
     const { lapseUnpaid } = z.object({ lapseUnpaid: z.boolean().default(false) }).parse(req.body ?? {})
-    if (lapseUnpaid) {
-      // A candidate charged just before the cutoff, whose confirmation timed out, must not lapse.
-      const { rows: unpaid } = await db.execute<{ id: string }>(sql`SELECT id FROM applications
-        WHERE exam=${exam} AND NOT waived AND capture_reference IS NULL AND lapsed_at IS NULL`)
-      try { for (const { id } of unpaid) await settle(id, trace(req)) } catch {
-        res.status(503).json({ error: 'The payment gateway did not answer, so no application was lapsed. Try again shortly.' }); return
-      }
-    }
     const result = await db.transaction(async tx => {
+      // Payments hold this lock (shared) while they talk to the gateway, so no charge can start once it is taken.
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${exam}))`)
       const { rows: [prior] } = await tx.execute<{ expected: number }>(sql`SELECT expected FROM closed_intakes WHERE exam=${exam}`)
       if (prior) return prior
-      // shortcut: a payment that lands after this lapse is refused but not refunded by the simulator.
+      if (lapseUnpaid) {
+        // A candidate charged before the cutoff, whose confirmation timed out, must not lapse.
+        const { rows: unpaid } = await tx.execute<{ id: string }>(sql`SELECT id FROM applications
+          WHERE exam=${exam} AND NOT waived AND capture_reference IS NULL AND lapsed_at IS NULL`)
+        try { for (const { id } of unpaid) await settle(id, trace(req)) } catch { return 'gateway' as const }
+      }
       const lapsed = lapseUnpaid ? (await tx.execute(sql`UPDATE applications SET lapsed_at = now()
         WHERE exam=${exam} AND NOT waived AND capture_reference IS NULL AND lapsed_at IS NULL RETURNING id`)).rows.length : 0
       const { rows: [count] } = await tx.execute<{ expected: number; pending: number }>(sql`
@@ -180,6 +194,7 @@ export function applicationRoutes() {
       await enqueue(tx, intakeClosedTopic, { exam, expected: count.expected, trace: trace(req) })
       return { expected: count.expected, lapsed }
     })
+    if (result === 'gateway') { res.status(503).json({ error: 'The payment gateway did not answer, so no application was lapsed. Try again shortly.' }); return }
     res.status(result ? 202 : 409).json(result ?? { error: lapseUnpaid ? 'Intake needs at least one paid or waived application to close.' :
       'Intake can close once at least one application exists and all payments are settled. Close with the fee cutoff to lapse unpaid applications.' })
   })
@@ -243,8 +258,30 @@ export function applicationRoutes() {
     const { rows: [applicant] } = await db.execute<Applicant>(sql`
       SELECT ${applicantColumns} FROM applications WHERE id = ${id.parse(req.params.id)}
     `)
-    if (applicant) res.json(applicant)
-    else res.status(404).json({ error: 'application not found' })
+    if (!applicant) { res.status(404).json({ error: 'application not found' }); return }
+    // Pending: the gateway holds a capture that this service has not confirmed yet (a timed-out payment).
+    let paymentPending = false
+    if (!applicant.reference && !applicant.waived) {
+      const response = await fetch(`${gatewayUrl}/captures/${applicant.id}`, {
+        headers: { ...upstreamHeaders, 'x-trace-id': trace(req) }, signal: AbortSignal.timeout(3000) }).catch(() => undefined)
+      paymentPending = response?.status === 200
+    }
+    res.json({ ...applicant, paymentPending })
+  })
+
+  // Demo fault: the gateway sends its signed success callback twice at once. Exactly one payment is recorded.
+  routes.post('/applications/:id/redeliver', ownCandidate, async (req, res) => {
+    const applicantId = id.parse(req.params.id)
+    const send = () => fetch(`${gatewayUrl}/captures/${applicantId}/deliver`, { method: 'POST',
+      headers: { ...upstreamHeaders, 'x-trace-id': trace(req) }, signal: AbortSignal.timeout(5000) })
+      .then(response => response.status).catch(() => 503)
+    const statuses = await Promise.all([send(), send()])
+    if (statuses.every(status => status === 404)) {
+      res.status(409).json({ error: 'The gateway has no payment for this application. Pay first.' })
+      return
+    }
+    const { rows: [applicant] } = await db.execute<Applicant>(sql`SELECT ${applicantColumns} FROM applications WHERE id = ${applicantId}`)
+    res.json({ callbacks: statuses, reference: applicant?.reference ?? null })
   })
 
   routes.post(['/applications/:id/pay', '/applications/:id/reconcile'], ownCandidate, async (req, res) => {
@@ -256,7 +293,8 @@ export function applicationRoutes() {
       res.status(404).json({ error: 'application not found' })
       return
     }
-    if (applicant.lapsed) {
+    // Reconciling a lapsed application still runs, so a late charge found at the gateway is refunded.
+    if (applicant.lapsed && !req.path.endsWith('/reconcile')) {
       res.status(409).json({ error: 'This application lapsed because the fee was not paid before intake closed.' })
       return
     }
@@ -265,12 +303,21 @@ export function applicationRoutes() {
       return
     }
     const reconcile = req.path.endsWith('/reconcile')
-    const response = await fetch(`${gatewayUrl}/captures/${applicantId}`, {
-      method: reconcile ? 'GET' : 'POST',
-      body: reconcile ? undefined : JSON.stringify(captureOptions.parse(req.body ?? {})),
-      headers: { ...upstreamHeaders, 'x-trace-id': trace(req) },
-      signal: AbortSignal.timeout(5000),
-    }).catch(() => undefined)
+    const options = reconcile ? undefined : captureOptions.parse(req.body ?? {})
+    // Charge under the exam's shared lock and recheck the cutoff inside it, so intake cannot close mid-payment.
+    const response = await db.transaction(async tx => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(hashtext(${applicant.exam}))`)
+      const { rows: [now] } = await tx.execute<{ lapsed: boolean }>(sql`SELECT lapsed_at IS NOT NULL AS lapsed FROM applications WHERE id = ${applicantId}`)
+      if (now.lapsed && !reconcile) return 'lapsed' as const
+      return fetch(`${gatewayUrl}/captures/${applicantId}`, {
+        method: reconcile ? 'GET' : 'POST', body: options ? JSON.stringify(options) : undefined,
+        headers: { ...upstreamHeaders, 'x-trace-id': trace(req) }, signal: AbortSignal.timeout(5000),
+      }).catch(() => undefined)
+    })
+    if (response === 'lapsed') {
+      res.status(409).json({ error: 'This application lapsed because the fee was not paid before intake closed.' })
+      return
+    }
     if (!response || response.status === 504 || (reconcile && response.status === 404)) {
       res.status(202).json({ status: 'unknown' })
       return

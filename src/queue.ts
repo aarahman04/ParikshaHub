@@ -15,7 +15,7 @@ export const scoreTopic = 'score-requested-v1'
 export const snapshotTopic = 'snapshot-ready-v1'
 export const departmentTopic = 'department-selection-v1'
 export const notificationTopic = 'notification-requested-v1'
-const topics = [eligibleTopic, allocationTopic, intakeClosedTopic, cardTopic, rosterTopic, rosterAmendedTopic, sheetTopic, scoreTopic, snapshotTopic, notificationTopic, departmentTopic, 'objection-refund-v1']
+export const topics = [eligibleTopic, allocationTopic, intakeClosedTopic, cardTopic, rosterTopic, rosterAmendedTopic, sheetTopic, scoreTopic, snapshotTopic, notificationTopic, departmentTopic, 'objection-refund-v1']
 const connection = { host: process.env.REDIS_HOST ?? 'localhost', port: 6379 }
 
 export async function relay() {
@@ -57,4 +57,19 @@ export function consume(topic: string, handler: (body: unknown) => Promise<void>
     process.once(signal, () => void Promise.all([...activeWorkers].map(item => item.close())).then(() => process.exit()))
   }
   activeWorkers.add(worker)
+}
+
+let inspectors: Map<string, Queue> | undefined
+/** Queue counts and recent jobs per topic, without job bodies (they carry candidate data). */
+export async function jobReport(limit = 15) {
+  inspectors ??= new Map(topics.map(topic => [topic, new Queue(topic, { connection })]))
+  return Promise.all([...inspectors].map(async ([topic, queue]) => {
+    const counts = await queue.getJobCounts('waiting', 'active', 'completed', 'failed', 'delayed', 'prioritized')
+    const jobs = await queue.getJobs(['active', 'failed', 'completed', 'delayed', 'waiting', 'prioritized'], 0, limit - 1)
+    return { topic, counts, jobs: await Promise.all(jobs.filter(Boolean).map(async job => ({
+      id: job.id, state: await job.getState(), attempts: job.attemptsMade, stalled: job.stalledCounter ?? 0, trace: (job.data as { trace?: string })?.trace ?? null,
+      exam: (job.data as { exam?: string })?.exam ?? null, failedReason: job.failedReason || null,
+      queuedAt: new Date(job.timestamp).toISOString(), finishedAt: job.finishedOn ? new Date(job.finishedOn).toISOString() : null,
+    }))) }
+  }))
 }

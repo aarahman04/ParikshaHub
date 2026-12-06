@@ -2,7 +2,7 @@ import { Router } from 'express'
 import { sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, enqueue } from './db.js'
-import { operator } from './http.js'
+import { equal, operator, operatorToken } from './http.js'
 import { examId, trace } from './portal-auth.js'
 import { baseKey, grade, papers, rank } from './omr.js'
 import type { Answers, Papers } from './omr.js'
@@ -12,7 +12,7 @@ import { objectionRoutes } from './objections.js'
 const version = z.number().int().min(1).max(1000)
 const revision = z.object({ version, kind: z.enum(['provisional', 'final']),
   reason: z.string().trim().min(5).max(300), papers: papers.optional(),
-  vacancies: z.number().int().min(1).max(3200).default(3) })
+  vacancies: z.number().int().min(1).max(3200).default(3), crashOnce: z.boolean().default(false) })
 type Key = { version: number; kind: 'provisional' | 'final'; papers: Papers; reason: string; vacancies: number }
 const shiftKey = (shift: number) => String(shift) as keyof Papers
 const json = (value: unknown) => JSON.stringify(value)
@@ -24,18 +24,22 @@ export function scoringRoutes() {
     const exam = examId.parse(req.params.exam)
     const { rows } = await db.execute(sql`SELECT k.version, k.kind, k.reason, r.expected_count AS "expectedCount",
       r.finished_at AS "finishedAt", (SELECT count(*)::int FROM marks m
-        WHERE m.exam=k.exam AND m.version=k.version) AS scored
+        WHERE m.exam=k.exam AND m.version=k.version) AS scored, (SELECT count(*)::int FROM score_crash_latches l
+        WHERE l.exam=k.exam AND l.version=k.version) AS crashes
       FROM answer_keys k JOIN score_runs r ON r.exam=k.exam AND r.version=k.version
       WHERE k.exam=${exam} ORDER BY version DESC`)
     const { rows: objections } = await db.execute(sql`SELECT id,version,question,reason,state FROM objections
-      WHERE exam=${exam} ORDER BY version,question,id LIMIT 100`)
+      WHERE exam=${exam} ORDER BY version,question,id LIMIT 1500`)
     res.json({ runs: rows, objections })
   })
   routes.get('/cycles/:exam/keys/latest', async (req, res) => {
     const exam = examId.parse(req.params.exam)
-    const { rows: [key] } = await db.execute(sql`SELECT version,kind,reason,papers
+    const { rows: [key] } = await db.execute<{ papers?: unknown }>(sql`SELECT version,kind,reason,papers
       FROM answer_keys WHERE exam=${exam} ORDER BY version DESC LIMIT 1`)
-    res.status(key ? 200 : 404).json(key ?? { error: 'The board has not published an answer key.' })
+    if (!key) { res.status(404).json({ error: 'The board has not published an answer key.' }); return }
+    // The answers themselves are staff-only: candidates see a key through their released result, not before it.
+    if (!equal(req.get('authorization') ?? '', `Bearer ${operatorToken}`)) delete key.papers
+    res.json(key)
   })
   routes.put('/cycles/:exam/keys', operator, async (req, res) => {
     const exam = examId.parse(req.params.exam)
@@ -86,7 +90,7 @@ export function scoringRoutes() {
         VALUES (${exam},${value.version},${counts.expected},${traceId})`)
       await tx.execute(sql`INSERT INTO outbox (topic,body)
         SELECT ${scoreTopic}, jsonb_build_object('exam',${exam}::text,'candidate',candidate,
-          'version',${value.version}::int,'trace',${traceId}::text)
+          'version',${value.version}::int,'trace',${traceId}::text,'crashOnce',${value.crashOnce}::boolean)
         FROM sheets WHERE exam=${exam}`)
       return { status: 202 }
     })
@@ -99,8 +103,9 @@ type Mark = { candidate: string; shift: number; birthDate: string; sha: string; 
   wrong: number; correct: number; blank: number; answers: Answers }
 export function consumeScores() {
   consume(scoreTopic, async body => {
-    const job = z.object({ exam: examId, version, candidate: z.uuid(), trace: z.string() }).parse(body)
+    const job = z.object({ exam: examId, version, candidate: z.uuid(), trace: z.string(), crashOnce: z.boolean().optional() }).parse(body)
     const { exam, version: rev, candidate } = job
+    let crash = false
     await db.transaction(async tx => {
       const { rows: [source] } = await tx.execute<{ shift: number; sha: string; answers: Answers; papers: Papers }>(sql`
         SELECT s.sha,s.answers,r.shift,k.papers FROM sheets s
@@ -111,6 +116,9 @@ export function consumeScores() {
       const { rows: written } = await tx.execute(sql`INSERT INTO marks VALUES (${exam},${rev},${candidate},${source.sha},
         ${result.points},${result.wrong},${result.correct},${result.blank}) ON CONFLICT DO NOTHING RETURNING candidate`)
       if (!written.length) return
+      // Fault drill: the latch commits with this mark, so the run never finishes without it being counted.
+      if (job.crashOnce && process.env.ALLOW_FAULTS === 'true') crash = (await tx.execute(sql`INSERT INTO score_crash_latches
+        VALUES (${exam},${rev}) ON CONFLICT DO NOTHING RETURNING exam`)).rows.length > 0
       const { rows: [run] } = await tx.execute<{ expected_count: number; finished_at: Date | null }>(sql`
         SELECT expected_count,finished_at FROM score_runs WHERE exam=${exam} AND version=${rev} FOR NO KEY UPDATE`)
       if (run.finished_at) return
@@ -141,7 +149,12 @@ export function consumeScores() {
       await tx.execute(sql`UPDATE score_runs SET finished_at=now(),stats=${json(stats)}::jsonb
         WHERE exam=${exam} AND version=${rev}`)
       await enqueue(tx, snapshotTopic, { exam, version: rev, trace: job.trace, kind: key.kind,
-        stats, reason: key.reason, entries })
+        stats: { ...stats, vacancies: key.vacancies }, reason: key.reason, entries })
     })
-  }, { concurrency: 5 })
+    // Die once per revision after the mark commits; the redelivered job must not count it twice.
+    if (crash) {
+      console.warn('score worker killed after committing a mark', { trace: job.trace, candidate })
+      process.kill(process.pid, 'SIGKILL')
+    }
+  }, { concurrency: 5, stalledInterval: 1000, lockDuration: 5000, maxStalledCount: 2 })
 }

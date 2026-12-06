@@ -8,6 +8,7 @@ import { consume } from './queue.js'
 
 const refundTopic = 'objection-refund-v1'
 const gateway = process.env.GATEWAY_URL ?? 'http://localhost:3001'
+const resultsUrl = process.env.RESULTS_URL ?? 'http://localhost:3000'
 
 export function objectionRoutes() {
   const routes = Router()
@@ -16,6 +17,28 @@ export function objectionRoutes() {
     const { rows } = await db.execute(sql`SELECT id, exam, question, version, reason, state
       FROM objections WHERE candidate=${candidate} ORDER BY version,question`)
     res.json(rows)
+  })
+  // The candidate's own scanned answers beside one key revision, for the answer-sheet page.
+  routes.get('/candidates/:id/sheets/:exam', ownCandidate, async (req, res) => {
+    const candidate = z.uuid().parse(req.params.id)
+    const exam = examId.parse(req.params.exam)
+    const version = z.coerce.number().int().min(1).max(1000).parse(req.query.version)
+    // Only a revision already released to this candidate may be shown; the results service owns the release time.
+    const released = await fetch(`${resultsUrl}/candidates/${candidate}/results/${exam}?revision=${version}`, {
+      headers: { authorization: req.get('authorization') ?? '' }, signal: AbortSignal.timeout(5000) }).catch(() => undefined)
+    if (!released?.ok) {
+      res.status(released?.status === 404 ? 404 : 503).json({ error: released?.status === 404
+        ? 'This revision has not been released to you yet.' : 'The results service did not answer. Try again shortly.' })
+      return
+    }
+    const { rows: [row] } = await db.execute<{ shift: number; answers: (string | null)[]; kind: string; papers: Record<string, string[][]> }>(sql`
+      SELECT r.shift, s.answers, k.kind, k.papers FROM roster_seats r
+      JOIN sheets s ON s.exam=r.exam AND s.candidate=r.candidate
+      JOIN answer_keys k ON k.exam=r.exam AND k.version=${version}
+      WHERE r.exam=${exam} AND r.candidate=${candidate}`)
+    if (!row) { res.status(404).json({ error: 'No scanned sheet or answer key for this revision yet.' }); return }
+    res.set('Cache-Control', 'private, no-store').json({ exam, version, kind: row.kind, shift: row.shift, answers: row.answers,
+      key: row.papers[String(row.shift)] })
   })
   routes.post('/candidates/:id/objections', ownCandidate, async (req, res) => {
     const candidate = z.uuid().parse(req.params.id)

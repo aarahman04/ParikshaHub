@@ -30,6 +30,9 @@ export function transition(update: () => void, dir: 'forward' | 'back' | 'swap' 
   const view = document.startViewTransition(() => flushSync(update))
   // An overlapping navigation skips the animation; the update itself still runs.
   view.ready.catch(() => {}); view.finished.catch(() => {})
+  // A background tab may never paint the old frame; skip the animation so the update still runs.
+  const stall = setTimeout(() => view.skipTransition(), 400)
+  view.updateCallbackDone.finally(() => clearTimeout(stall)).catch(() => {})
 }
 
 export function Brand({ href = '/' }: { href?: string }) {

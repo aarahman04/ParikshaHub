@@ -1,0 +1,110 @@
+{
+  "exam": "reviewer-sample-1",
+  "vacancies": 3,
+  "candidates": [
+    {
+      "ref": "anita",
+      "name": "Anita Joshi",
+      "birthDate": "1994-05-11",
+      "preferences": [
+        "NANDIPUR",
+        "VELAGIRI",
+        "KAVERI"
+      ],
+      "needs": "none",
+      "fee": "paid",
+      "answers": "ABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDBCDABCDABCDA----------"
+    },
+    {
+      "ref": "bilal",
+      "name": "Bilal Khan",
+      "birthDate": "1996-09-02",
+      "preferences": [
+        "NANDIPUR",
+        "VELAGIRI",
+        "KAVERI"
+      ],
+      "needs": "ground-floor",
+      "fee": "paid",
+      "answers": "ABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDACDABCDABCDABCDABCDABCDABC--------"
+    },
+    {
+      "ref": "chetan",
+      "name": "Chetan Verma",
+      "birthDate": "1993-01-20",
+      "preferences": [
+        "NANDIPUR",
+        "VELAGIRI",
+        "KAVERI"
+      ],
+      "needs": "scribe",
+      "fee": "waived",
+      "answers": "ABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDACDABCDAB---------------------"
+    },
+    {
+      "ref": "divya",
+      "name": "Divya Menon",
+      "birthDate": "1998-12-30",
+      "preferences": [
+        "NANDIPUR",
+        "VELAGIRI",
+        "KAVERI"
+      ],
+      "needs": "none",
+      "fee": "paid",
+      "answers": "ABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCABCDABCDABCDABCDABCDABCDABCDABCDABCDABCD-----------"
+    },
+    {
+      "ref": "emran",
+      "name": "Emran Sheikh",
+      "birthDate": "1995-07-15",
+      "preferences": [
+        "NANDIPUR",
+        "VELAGIRI",
+        "KAVERI"
+      ],
+      "needs": "both",
+      "fee": "paid",
+      "answers": "ABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDACDABCDAB---------------------"
+    },
+    {
+      "ref": "farida",
+      "name": "Farida Bano",
+      "birthDate": "1997-03-08",
+      "preferences": [
+        "NANDIPUR",
+        "VELAGIRI",
+        "KAVERI"
+      ],
+      "needs": "none",
+      "fee": "paid",
+      "absent": "Did not report at the centre on exam day"
+    },
+    {
+      "ref": "gopal",
+      "name": "Gopal Nair",
+      "birthDate": "1992-10-10",
+      "preferences": [
+        "NANDIPUR",
+        "VELAGIRI",
+        "KAVERI"
+      ],
+      "needs": "none",
+      "fee": "unpaid"
+    }
+  ],
+  "objections": [
+    {
+      "candidate": "divya",
+      "question": 4,
+      "reason": "Two options are correct for question 4.",
+      "uphold": true
+    },
+    {
+      "candidate": "bilal",
+      "question": 10,
+      "reason": "I believe the key for question 10 is wrong.",
+      "uphold": false
+    }
+  ]
+}

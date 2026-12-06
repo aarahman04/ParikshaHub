@@ -39,8 +39,14 @@ export function cardRoutes() {
       res.json({ state: 'awaiting-allocation' })
       return
     }
+    // A candidate moved off a cancelled centre is told so in the portal, beside the replacement card.
+    const { rows: [moved] } = await db.execute<{ centre: string; reason: string }>(sql`SELECT x.center AS centre, x.reason
+      FROM cards c JOIN cancelled_centres x ON x.exam = c.exam AND x.center = c.pool->>'center'
+      WHERE c.candidate_id = ${id} AND c.state = 'replaced' AND c.exam = ${card.exam} LIMIT 1`)
     res.set('Cache-Control', 'no-store').json({ state: card.state, token: card.token, exam: card.exam,
-      centre: card.pool.center, district: card.pool.district, shift: card.pool.shift, seat: card.ordinal })
+      centre: card.pool.center, district: card.pool.district, shift: card.pool.shift,
+      // Seat numbers restart in each pool, so the label carries the pool, as on the PDF.
+      seat: `${card.pool.id}-${card.ordinal}`, relocated: moved ?? null })
   })
 
   routes.get('/candidates/:id/card.pdf', ownCandidate, async (req, res) => {
@@ -59,6 +65,13 @@ export function cardRoutes() {
     }
     res.set({ 'Cache-Control': 'no-store', 'Content-Disposition': 'attachment; filename="ParikshaHub-admit-card.pdf"' })
       .type('application/pdf').send(bytes)
+  })
+
+  routes.get('/candidates/:id/photo', ownCandidate, async (req, res) => {
+    const id = z.uuid().parse(req.params.id)
+    const { rows: [photo] } = await db.execute<{ object_key: string }>(sql`SELECT object_key FROM candidate_photos WHERE candidate_id = ${id}`)
+    if (!photo) { res.status(404).json({ error: 'No photo uploaded.' }); return }
+    res.set('Cache-Control', 'no-store').type('image/png').send(await get(photo.object_key))
   })
 
   routes.put('/candidates/:id/photo', ownCandidate, async (req, res) => {
@@ -155,9 +168,10 @@ export function cardRoutes() {
     // Reseating is only safe before the exam: once a sheet arrives, the shift and paper are fixed.
     const hub = await fetch(`${scoringUrl}/cycles/${exam}/scans`, { headers: { ...upstreamHeaders, 'x-trace-id': traceId },
       signal: AbortSignal.timeout(5000) }).catch(() => undefined)
-    const scans = hub?.ok ? await hub.json() as { accepted: number; review: number; queued: number; locked: boolean } : undefined
+    const scans = hub?.ok ? await hub.json() as { accepted: number; review: number; queued: number; locked: boolean; uploads: unknown[] } : undefined
     if (!scans) { res.status(503).json({ error: 'The scanning hub did not answer. Try again shortly.' }); return }
-    if (scans.accepted || scans.review || scans.queued || scans.locked) {
+    // Any upload, even a partial one, means the exam has happened.
+    if (scans.accepted || scans.review || scans.queued || scans.locked || scans.uploads?.length) {
       res.status(409).json({ error: 'Answer sheets have already arrived for this cycle, so its centres can no longer be cancelled.' }); return
     }
     const outcome = await db.transaction(async tx => {
@@ -210,10 +224,12 @@ export function cardRoutes() {
   routes.get('/cycles/:exam/roster', operator, async (req, res) => {
     const exam = examId.parse(req.params.exam)
     const offset = z.coerce.number().int().min(0).max(1500).parse(req.query.offset ?? 0)
-    const { rows } = await db.execute(sql`SELECT e.id, e.needs, e.preferences, c.state AS card,
-      c.pool->>'center' AS centre, (c.pool->>'shift')::int AS shift, c.ordinal AS seat
+    // A live cycle holds at most 1,500 people, so the board can ask for all of them at once.
+    const limit = z.coerce.number().int().min(1).max(1500).parse(req.query.limit ?? 100)
+    const { rows } = await db.execute(sql`SELECT e.id, e.profile->>'name' AS name, e.needs, e.preferences, c.state AS card,
+      c.pool->>'center' AS centre, (c.pool->>'shift')::int AS shift, (c.pool->>'id') || '-' || c.ordinal AS seat
       FROM eligible_candidates e LEFT JOIN cards c ON e.id = c.candidate_id AND c.state <> 'replaced'
-      WHERE e.exam = ${exam} ORDER BY e.submitted_at, e.id LIMIT 100 OFFSET ${offset}`)
+      WHERE e.exam = ${exam} ORDER BY e.submitted_at, e.id LIMIT ${limit} OFFSET ${offset}`)
     const { rows: [counts] } = await db.execute(sql`
       SELECT count(*)::int AS eligible,
         count(*) FILTER (WHERE c.state = 'ready')::int AS ready,

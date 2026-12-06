@@ -16,36 +16,47 @@ The first start takes a few minutes. The `seed` container prepares the demo cycl
 docker compose ps -a seed
 ```
 
-The state should be `Exited (0)`. If it shows a non-zero exit, a service was slow to start. Run the seed again:
+The state should be `Exited (0)`. If it shows a non-zero exit, close any ParikshaHub tab left open from an earlier run, then start clean:
 
 ```powershell
-docker compose up -d seed
+docker compose down -v
+docker compose up -d --build
 ```
 
 | What | Where |
 | --- | --- |
-| Home page and guided run | http://localhost:4178 |
+| Home page and test steps | http://localhost:4178 |
 | Board workspace | http://localhost:4178/board |
 | Candidate portal | http://localhost:4178/candidate |
 | Board access code | `local-demo-operator`, or press **Open the local demo** |
 | Demo candidate | Press **Use demo candidate** in the candidate portal (Asha Rao, cycle `demo`) |
 
-## 2. Start here: the guided run
+## 2. Start here: two clean runs
 
-Open http://localhost:4178 and press **Start the guided run**. It walks you through one exam in eight steps, switching between the candidate and the exam board:
+The home page at http://localhost:4178 offers two runs. Each one creates its own new exam cycle, so you never land in a cycle someone already used.
 
-1. Apply for the exam (a form, with example details filled in).
-2. Pay the ₹500 fee.
-3. Close applications.
-4. Assign exam seats.
-5. Get the admit card, with a working QR code and PDF.
-6. Sit the exam and scan the answer sheets.
-7. Mark the answers and see your provisional score.
-8. Announce the final result and see whether you were selected.
+**Start as a candidate.** Fill in your name, date of birth, three districts and an optional photo, then pay ₹500 by UPI QR code (it approves itself after six seconds) or net banking. From then on, the board's steps run by themselves, and a blue box at the top says what is happening, with a countdown:
 
-Each step explains what happens in a real exam, asks you to do one thing, and then shows **What happened**. Five other made-up candidates apply alongside you, so there is a real ranking. At the end, **Open it as** opens the candidate portal already signed in as you, and **Open the board for this exam** opens the board on the same exam. Press **Start over** at the top to run a new exam.
+1. Five sample applicants apply alongside you, so the exam has a ranking.
+2. The board closes applications and assigns seats. Your admit card appears.
+3. Exam day: open the **Exam** tab, choose how many questions you got right and wrong, press **Fill my sheet**, then **Hand in my answer sheet**.
+4. The other sheets are uploaded, the provisional key is published, and your provisional result is released.
+5. You have 60 seconds to object to an answer on the **Objections** tab (₹100). Press **Close the window now** to skip the wait.
+6. The board upholds every objection, refunds the fee, drops those questions in the final key, and releases the final result. The **Result** tab shows your marks, rank, selection and what changed.
 
-On every board page, a blue **What to do here** box says what to do next on that page, with a button to the next page when the stage is finished.
+The whole run takes about four minutes. **Run the board myself** stops the automatic steps for that exam, so you can do them on the board instead. **Start over** applies again as a new person in a new exam. Every person you created stays listed on the sign-in page and in the **Person** switcher.
+
+**Start as the board.** You open a new, empty exam on the Applications page. On every page, a blue **What to do here** box says what to press next, **Show me** scrolls to it, and that button is outlined:
+
+1. **Add 8 sample applicants**. Eight people apply; one payment is pending and one is unpaid. They appear within seconds.
+2. Optionally approve a fee waiver, then **Close intake at fee cutoff**. The unpaid applicant lapses.
+3. **Freeze roster and issue cards**, then watch the admit cards finish.
+4. **Fill everyone left with sample answers**, or fill one person's sheet by hand.
+5. Type a reason and **Publish provisional key**, then **Release now (demo)**.
+6. **A candidate objects to question 4**, then **Uphold and refund**.
+7. Set Question to 4, press **Drop this question**, type a reason and **Publish revised key**. Then **Release now (demo)**.
+
+**Start a new exam** at the top of the board begins again with an empty exam. The old one stays as it is; type its name in **Exam cycle** to reopen it.
 
 ## 3. A quick look with the seeded demo
 
@@ -62,9 +73,10 @@ Pick a new cycle name, such as `my-test-1`. Cycle names use lowercase letters, d
 
 1. In the board, type the cycle name in **Exam cycle** at the top and press **Open**.
 2. Go to **Applications** and press **Open candidate portal**. The portal opens with your cycle filled in.
-3. Choose **New application**, fill in a name, date of birth and three different districts, and submit. Copy the access code it shows you: it is the only way back in.
-4. Press **Pay ₹500 (demo)**.
-5. Sign out and repeat for three or four more candidates. Tick **ground-floor seat** or **scribe** on one of them. Leave one unpaid and one for a fee waiver.
+3. Choose **New application**, fill in a name, date of birth, three different districts and, if you like, a PNG photo, and submit. Without a photo, a portrait with the person's initials is used. The access code is shown once; the browser also remembers each person.
+4. Press **Pay ₹500**. A practice checkout opens: the **UPI QR code** tab shows a QR code and approves the payment after six seconds; **Net banking** takes you to a demo bank page with **Approve payment**. Nothing real is charged. For a second person, tick **Test a fault** in the checkout: the fee shows **Payment pending**. Then press **Bank sends its confirmation twice**: the fee becomes **Paid** with one reference.
+   After paying, the page shows **Waiting for the exam board** until the board closes applications and assigns seats. Its **Open the board** button goes straight to the board page that moves the person on.
+5. Sign out and repeat until you have about six people, with at least two choosing each district first (the first district decides the shift). Tick **Ground-floor seat** or **Scribe** on one of them. Leave one unpaid and one for a fee waiver. To switch people, use the **Person** list at the top or the list on the sign-in page.
 
 ### Close intake and allocate seats
 
@@ -76,12 +88,16 @@ Pick a new cycle name, such as `my-test-1`. Cycle names use lowercase letters, d
 ### Answer sheets, scoring and results
 
 1. If you want to test a centre cancellation (fix 6), do it now, before any sheets are uploaded.
-2. Go to **Answer sheets**. Under **Attendance**, record one candidate absent (fix 5). Then press **Upload demo sheets** and wait until the other sheets are accepted.
-3. Go to **Keys and scoring**, enter a reason and press **Publish provisional key**. Wait for the run to show as scored.
-4. Optional: as a candidate, file an objection on the **Objections** tab. Back on the board, uphold or reject it. You must decide every objection before a revised key can be published.
+2. Go to **Answer sheets**. Press **Absent** next to one person (fix 5). For everyone else press **Fill in sheet**, set how many questions they got **Right** and **Wrong**, press **Fill the sheet** (or type the 150 marks), and press **Scan and upload**.
+   - Tick **The connection drops halfway** for one person. Their row shows how many bytes arrived. Press **Resume upload**: only the missing half is sent.
+   - Press **Send same sheet again** on a scored person. The hub recognises the repeat and keeps one scored sheet.
+   - Tick **Question 1 has two bubbles filled** for one person. The sheet goes to the **Review queue**, which shows the scanned image beside each row's own transcription and reason fields.
+3. Go to **Keys and scoring**. Optionally change some questions in the key, enter a reason and press **Publish provisional key**. **Marks and ranking** lists everyone with right, wrong, raw and normalised marks.
+4. As a candidate, file an objection on the **Objections** tab. Back on the board, uphold or reject it. You must decide every objection before a revised key can be published.
 5. Go to **Publication** and release the provisional revision (fix 3 describes the ways to do this).
-6. Back in **Keys and scoring**, publish the final key. Then release the final revision in **Publication**.
-7. As a candidate, open the **Result** tab. You see the normalised score, rank, selection status and what changed between revisions.
+6. Back in **Keys and scoring**, add changes for the revised key: choose a question and shift, tick two answers to accept both, or tick none and press **Drop this question**. Publish it, then release the final revision in **Publication**.
+7. As a candidate, open the **Result** tab. It moves there by itself when a revision is released. You see the marks breakdown, normalised score, rank out of everyone ranked, the cut-off and why you were or were not selected, and what changed between revisions. **Open my answer sheet** opens a new tab with every question, your answer and the key. The sheet is only served once that revision is released.
+8. Open **Jobs and failures** to see each queue and the recent jobs, with their attempts and trace IDs. It lists commands for killing a worker mid-run.
 
 ## 5. Check each fix
 
@@ -109,7 +125,7 @@ Pick a new cycle name, such as `my-test-1`. Cycle names use lowercase letters, d
 - The unpaid candidate's fee card says **Lapsed**, and the pay buttons are gone.
 - Seat allocation proceeds with only the paid and waived candidates.
 
-Before lapsing anyone, the board asks the payment gateway whether each pending candidate was actually charged. A candidate whose payment went through but whose confirmation timed out is counted as paid, not lapsed.
+Before lapsing anyone, the board asks the payment gateway whether each pending candidate was actually charged. A candidate whose payment went through but whose confirmation timed out is counted as paid, not lapsed. That check and the close run under one lock that payments also take, so a payment cannot slip between them. If a capture still arrives for a lapsed application, the fee is refunded automatically and the fee card says **Lapsed, ₹500 refunded**.
 
 ### Fix 3: scheduled releases and the demo clock
 
@@ -133,7 +149,7 @@ Before lapsing anyone, the board asks the payment gateway whether each pending c
 docker compose run --rm checks
 ```
 
-**Expected:** all tests pass, including "a flexible candidate moves to another district so a ground-floor candidate is seated". Allocation remains deterministic: the same inputs always give the same seating.
+**Expected:** all tests pass, including "a flexible candidate moves to another district so a ground-floor candidate is seated" and "a chain of two moves across districts seats a scribe candidate". The allocator searches chains of moves, not just one, before it leaves anyone waiting. Allocation remains deterministic: the same inputs always give the same seating.
 
 ### Fix 5: absent candidates
 
@@ -141,7 +157,7 @@ docker compose run --rm checks
 
 **Try it:**
 1. After the roster is frozen, go to **Answer sheets**. Under **Attendance**, press **Record absent** next to one candidate.
-2. Press **Upload demo sheets**. The absent candidate is skipped.
+2. Upload everyone else's sheets. The absent candidate has no upload button.
 3. When the other sheets are accepted, go to **Keys and scoring** and publish the provisional key.
 
 **Expected:**
@@ -149,7 +165,7 @@ docker compose run --rm checks
 - Once the key is published, the absence can no longer be removed.
 - The absent candidate gets no result.
 
-An absence can be removed with **Remove** until the first key is published. A candidate with an accepted sheet cannot be marked absent.
+An absence can be removed with **Remove** until the first key is published. Once any upload for a candidate has started, even one cut off halfway, they cannot be marked absent; and while an absence is recorded, their sheet upload is refused. Live scenario 15 checks both orders.
 
 ### Fix 6: cancelling a centre
 
@@ -164,11 +180,11 @@ An absence can be removed with **Remove** until the first key is published. A ca
 
 **Expected:**
 - The centre shows as **Cancelled** with your reason, and its candidates move to compatible free seats elsewhere.
-- The moved candidate's new card shows the new centre and shift.
+- The moved candidate's new card shows the new centre and shift, with a notice that their centre changed and why.
 - The old QR code reports that the card is no longer current.
 - If any candidate cannot be reseated, nothing changes and the board says how many could not be moved.
 
-Once answer sheets have arrived, the board no longer offers cancellation, because candidates have already sat their paper.
+Once any sheet upload has started, even a partial one, cancellation is refused, because candidates have already sat their paper and the scan hub has fixed their shift. Live scenario 3 checks this.
 
 ### Fix 7: board fee waivers
 
@@ -200,15 +216,23 @@ Unit tests (allocator and answer-sheet reader):
 docker compose run --rm checks
 ```
 
-The ten live scenarios cover payment retries, worker crashes, resumed uploads, revised scoring, notifications and the department outage. They need a new run name each time:
+The thirteen live scenarios cover payment retries, a card-worker crash, a score-worker crash, attendance and cancellation conflicts, resumed uploads, revised scoring, notifications and the department outage. The final-result check works out marks, normalisation and ranks itself rather than calling the app's ranking code. They need a new run name each time:
 
 ```powershell
 docker compose run --rm checks node dist/test/scenario-runner.js all my-run-1
 ```
 
+On a slow machine, give each wait longer with `WAIT_SECONDS`:
+
+```powershell
+docker compose run --rm -e WAIT_SECONDS=120 checks node dist/test/scenario-runner.js all my-run-2
+```
+
+To run your own candidates, centres, answers and keys, see **Run your own dataset** in the [README](../README.md#run-your-own-dataset).
+
 ## 7. Limits that remain
 
-- A payment that reaches the gateway after its application lapsed is refused, but the simulator does not refund it.
 - An absent candidate's result page says no result has been released. It does not say they were recorded absent.
 - Centre cancellation moves a candidate only once and only before the exam. Reseating after sheets arrive is out of scope.
-- The allocator's ground-floor fix tries one move to another district. Chains of moves across several districts are not searched.
+- The answer-sheet page prints practice questions from the bundled bank. A board key that differs is noted on each question, but custom question papers cannot be uploaded.
+- The scanner reads only the app's own OMR template. Sheets from another template go to manual review.

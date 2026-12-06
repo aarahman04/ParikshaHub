@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { Board } from './board'
 import { Candidate, Verification } from './candidate'
 import { Home } from './home'
-import { Tour } from './tour'
+import { AnswerSheet } from './sheet'
 import { canTransition } from './shared'
 import './style.css'
 
@@ -14,5 +14,5 @@ const root = createRoot(document.getElementById('root')!)
 // Render synchronously so a cross-page view transition captures the new page, not an empty root.
 flushSync(() => root.render(
   location.startsWith('/verify/') ? <Verification token={location.split('/').at(-1)!}/> :
-    location === '/candidate' ? <Candidate/> : location === '/board' ? <Board/> : location === '/tour' ? <Tour/> : <Home/>
+    location === '/candidate' ? <Candidate/> : location === '/sheet' ? <AnswerSheet/> : location === '/board' ? <Board/> : <Home/>
 ))

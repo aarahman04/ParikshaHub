@@ -65,6 +65,16 @@ test('a flexible candidate moves to another district so a ground-floor candidate
   assert.equal(allocate(roster.toReversed(), inventory.toReversed()).digest, plan.digest)
 })
 
+test('a chain of two moves across districts seats a scribe candidate', () => {
+  // A ground-floor candidate holds the only scribe-capable seat; the only other ground-floor seat holds a flexible
+  // candidate, who can move to the last regular seat. The single-hop search used to leave the scribe waiting.
+  const inventory = [pool('X3', 'A', 3), pool('Y1', 'B', 1), pool('Z0', 'C', 0)]
+  const roster = [candidate(0, 1, ['A', 'B', 'C']), candidate(1, 0, ['B', 'A', 'C']), candidate(2, 2, ['A', 'B', 'C'])]
+  const plan = allocate(roster, inventory)
+  assert.deepEqual(plan.waiting, [])
+  check(roster, inventory, plan)
+})
+
 test('rejects overlapping inventory and centre-shift capacity over 1,200', () => {
   const regular = pool('A1', 'A', 0, 1200)
   assert.equal(pools.safeParse([regular, { ...regular, id: 'A2' }]).success, false)

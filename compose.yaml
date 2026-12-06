@@ -31,6 +31,7 @@ x-scoring: &scoring
   <<: *common
   SERVICE: scoring
   DATABASE_URL: postgres://scoring:local-scoring@postgres/scoring
+  RESULTS_URL: http://results:3000
 
 x-results: &results
   <<: *common

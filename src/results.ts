@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { db, enqueue } from './db.js'
 import { operator, upstreamHeaders } from './http.js'
 import { examId, ownCandidate } from './portal-auth.js'
-import { consume, departmentTopic, notificationTopic, snapshotTopic } from './queue.js'
+import { consume, departmentTopic, jobReport, notificationTopic, snapshotTopic } from './queue.js'
 import { hashBytes } from './storage.js'
 import { consumeDepartment } from './department.js'
 
@@ -24,7 +24,7 @@ const entry = z.object({ candidate: z.uuid(), shift: z.number().int().min(1).max
   blank: z.number(), normalised: z.number(), rank: z.number().int().positive(),
   selected: z.boolean(), differences: z.array(difference).max(150) })
 const snapshot = z.object({ exam: examId, version, kind, reason: z.string(), stats: z.object({
-  method: z.string(), overall: z.unknown(), shifts: z.unknown(),
+  method: z.string(), overall: z.unknown(), shifts: z.unknown(), vacancies: z.number().int().positive().optional(),
 }), entries: z.array(entry).min(1).max(1500), trace: z.string() })
 const job = z.object({ exam: examId, version, candidate: z.uuid(), trace: z.string() })
 
@@ -57,7 +57,16 @@ export function resultRoutes() {
       result = row.entry
       if (cache.status === 'ready') void cache.set(key, JSON.stringify(result), 'EX', 3600).catch(() => {})
     }
-    res.json({ ...publication, publishedAt: iso(publication.publishedAt), ...result,
+    // How the whole revision ranked, so a candidate can see why they were or were not selected.
+    // Provisional revisions select no one, so the cutoff is the mark at the last rank that would be selected.
+    const { rows: [field] } = await db.execute<{ candidates: number; selectedCount: number; cutoff: number | null }>(sql`
+      WITH v AS (SELECT LEAST(COALESCE((s.stats->>'vacancies')::int, s.selected_count),
+          (SELECT count(*) FROM result_rows r WHERE r.exam=s.exam AND r.version=s.version))::int AS n
+        FROM result_snapshots s WHERE s.exam=${exam} AND s.version=${publication.version})
+      SELECT (SELECT count(*)::int FROM result_rows WHERE exam=${exam} AND version=${publication.version}) AS candidates,
+        v.n AS "selectedCount", (SELECT (entry->>'normalised')::float FROM result_rows WHERE exam=${exam}
+          AND version=${publication.version} AND (entry->>'rank')::int = v.n) AS cutoff FROM v`)
+    res.json({ ...publication, publishedAt: iso(publication.publishedAt), ...result, ...field,
       current: history[0].version === publication.version,
       history: history.map(item => ({ ...item, publishedAt: iso(item.publishedAt) })) })
   })
@@ -66,6 +75,9 @@ export function resultRoutes() {
     const { rows } = await db.execute(sql`SELECT exam,version,channel,state FROM notifications
       WHERE candidate=${candidate} ORDER BY version DESC,channel`)
     res.json(rows)
+  })
+  routes.get('/jobs', operator, async (_req, res) => {
+    res.set('Cache-Control', 'no-store').json({ at: new Date().toISOString(), topics: await jobReport() })
   })
   routes.get('/cycles/:exam/publications', operator, async (req, res) => {
     const exam = examId.parse(req.params.exam)
@@ -76,6 +88,18 @@ export function resultRoutes() {
         WHERE n.exam=s.exam AND n.version=s.version AND n.state='reached') AS reached
       FROM result_snapshots s WHERE exam=${exam} ORDER BY version DESC`)
     res.json({ now: iso(clock.now), publications: rows.map(row => ({ ...row, releaseAt: row.releaseAt && iso(row.releaseAt) })) })
+  })
+  // Staff view of every scored candidate in the newest snapshot, released or not.
+  routes.get('/cycles/:exam/ranking', operator, async (req, res) => {
+    const exam = examId.parse(req.params.exam)
+    const { rows } = await db.execute(sql`SELECT r.candidate, r.version, s.kind, (r.entry->>'shift')::int AS shift,
+        (r.entry->>'raw')::float AS raw, (r.entry->>'normalised')::float AS normalised, (r.entry->>'rank')::int AS rank,
+        (r.entry->>'correct')::int AS correct, (r.entry->>'wrong')::int AS wrong, (r.entry->>'blank')::int AS blank,
+        (r.entry->>'selected')::boolean AS selected
+      FROM result_rows r JOIN result_snapshots s ON s.exam=r.exam AND s.version=r.version
+      WHERE r.exam=${exam} AND r.version=(SELECT max(version) FROM result_snapshots WHERE exam=${exam})
+      ORDER BY rank LIMIT 1500`)
+    res.json(rows)
   })
   routes.get('/cycles/:exam/selections', operator, async (req, res) => {
     const exam = examId.parse(req.params.exam)

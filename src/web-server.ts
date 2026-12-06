@@ -16,6 +16,11 @@ app.use('/api/:service', (req, res) => {
     res.sendStatus(404)
     return
   }
+  // Browsers may read and toggle the department simulator, never post signed events to it.
+  if (service === 'gateway' && !/^\/[a-z][a-z0-9-]{1,39}\/(availability|inbox)(\?|$)/.test(req.url)) {
+    res.sendStatus(404)
+    return
+  }
   const requestId = trace(req)
   const { connection, host, ...headers } = req.headers
   // The gateway also hosts the payment simulator, so only its /department routes are exposed.
@@ -34,5 +39,5 @@ app.use('/api/:service', (req, res) => {
 })
 const root = path.resolve('dist/web')
 app.use(express.static(root))
-app.get(['/', '/board', '/tour', '/candidate', '/verify/:token'], (_req, res) => res.sendFile(path.join(root, 'index.html')))
+app.get(['/', '/board', '/candidate', '/sheet', '/verify/:token'], (_req, res) => res.sendFile(path.join(root, 'index.html')))
 app.listen(4178, '0.0.0.0', () => console.log('Portal ready on 4178'))

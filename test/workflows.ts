@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { operatorToken } from '../src/http.js'
 import { accessToken } from '../src/portal-auth.js'
 import { demoPools, districts, fixtureId, fixturePhoto } from '../src/fixtures.js'
-import { baseKey, grade, rank } from '../src/omr.js'
+import { baseKey } from '../src/omr.js'
 import type { Papers } from '../src/omr.js'
 
 const apps = process.env.APPLICATIONS_URL ?? 'http://applications:3000'
@@ -29,7 +29,8 @@ async function ok(url: string, method = 'GET', body?: object, token?: string) {
   return value.body
 }
 async function waitFor<T>(label: string, fn: () => Promise<T>, ready: (value: T) => boolean) {
-  const end = Date.now() + 45000
+  // A first start on a slow machine can take minutes to bring every service up, so the seed waits longer.
+  const end = Date.now() + Number(process.env.WAIT_SECONDS ?? (seedDemo ? 180 : 45)) * 1000
   let last: unknown
   while (Date.now() < end) {
     try {
@@ -53,7 +54,7 @@ const route = {
   result: (id: string) => `${results}/candidates/${id}/results/${exam}`,
   card: (id: string) => `${alloc}/candidates/${id}/card`,
 }
-type Seat = { id: string; shift: number; card: string; centre: string; seat: number }
+type Seat = { id: string; shift: number; card: string; centre: string; seat: string }
 type Person = { id: string; shift: number; birthDate: string; name: string }
 const target = (n: number) => {
   if (n !== 1 || seedDemo) return fixtureId(`${exam}/candidate/${n}`)
@@ -142,7 +143,31 @@ async function upload(person: Person, raw: Buffer, interrupted = false, expected
   return { sha, session }
 }
 
-async function scan() {
+async function scan(seats: Seat[]) {
+  const absence = (person: Person) => `${scoring}/cycles/${exam}/absences/${person.id}`
+  if (includes('15')) {
+    // Absent first: the scan hub must refuse a sheet until the absence is withdrawn.
+    await ok(absence(people[2]), 'PUT', { reason: 'Did not report to the centre' })
+    const { data } = await ok(`${scoring}/fixture-sheet`, 'POST', { shift: people[2].shift, candidate: people[2].id })
+    const sha = createHash('sha256').update(Buffer.from(data, 'base64')).digest('hex')
+    assert.equal((await call(`${scoring}/uploads/${exam}/${people[2].id}/${sha}`, 'PUT', { size: 10 })).status, 409)
+    await ok(absence(people[2]), 'DELETE')
+  }
+  // Sheet first: once an upload has started, neither an absence nor a centre cancellation may land.
+  // This runs before any other sheet in the cycle, so only the half-sent upload can cause the refusals.
+  if (includes('15') || includes('3')) {
+    const { data } = await ok(`${scoring}/fixture-sheet`, 'POST', { shift: people[1].shift, candidate: people[1].id })
+    const raw = Buffer.from(data, 'base64')
+    const session = `${scoring}/uploads/${exam}/${people[1].id}/${createHash('sha256').update(raw).digest('hex')}`
+    await ok(session, 'PUT', { size: raw.length })
+    await ok(`${session}/chunks/0`, 'PUT', { data: raw.subarray(0, Math.floor(raw.length / 2)).toString('base64') })
+    if (includes('15')) assert.equal((await call(absence(people[1]), 'PUT', { reason: 'Marked absent by mistake' })).status, 409)
+    if (includes('3')) {
+      const centre = seats.find(seat => seat.id === people[1].id)!.centre
+      const cancelled = await call(`${alloc}/cycles/${exam}/centres/${centre}/cancel`, 'POST', { reason: 'Flooded venue' })
+      assert.equal(cancelled.status, 409, JSON.stringify(cancelled.body))
+    }
+  }
   if (includes('16')) {
     const corrupt = await upload(people[0], Buffer.from('corrupted answer sheet fixture'), true, 'review')
     assert.ok((await ok(route.scans)).reviews.some((item: { sha: string }) => item.sha === corrupt.sha))
@@ -157,6 +182,8 @@ async function scan() {
   assert.equal(scans.accepted, people.length)
   if (includes('7')) detail('7', 'incomplete upload refused; resumed and repeated uploads kept one sheet per candidate')
   if (includes('16')) detail('16', 'corrupt image sent to review, valid sheets continued to ingest')
+  if (includes('15')) detail('15', 'an absence blocked the upload, and a started upload blocked the absence')
+  if (includes('3')) detail('3', 'a cancelled centre moved its candidates with a notice and the scan hub took the new shift; once a sheet upload had started, cancelling was refused')
 }
 
 const reasonOne = 'Initial subject expert key'
@@ -172,10 +199,15 @@ async function buildVersion(version: number) {
     key[shift][3] = []
   }
   await ok(route.key, 'PUT', { version, kind: version === 1 ? 'provisional' : 'final',
-    reason: version === 1 ? reasonOne : reasonTwo, papers: key, vacancies: 3 })
-  await waitFor('fully scored revision', () => ok(route.scores), data =>
-    data.runs.some((run: { version: number; scored: number; finishedAt: string }) =>
-      version === run.version && run.scored === people.length && run.finishedAt))
+    reason: version === 1 ? reasonOne : reasonTwo, papers: key, vacancies: 3, crashOnce: version === 1 && includes('11') })
+  type Run = { version: number; scored: number; finishedAt: string; crashes: number }
+  const scored = await waitFor('fully scored revision', () => ok(route.scores), data =>
+    data.runs.some((run: Run) => version === run.version && run.scored === people.length && run.finishedAt))
+  if (version === 1 && includes('11')) {
+    const run = scored.runs.find((item: Run) => item.version === 1)
+    if (run.crashes !== 1) throw new Error('No scoring crash latch. Use a fresh seed reserved for scenario 11.')
+    detail('11', `score worker was killed after committing a mark; ${run.scored} marks, each counted once, finished the run`)
+  }
   const ready = await waitFor('projected result snapshot', () => ok(route.publications), data =>
     data.publications.some((item: { version: number }) => item.version === version))
   return { key, ready }
@@ -219,17 +251,34 @@ async function objection() {
 }
 
 async function checkFinal(key: Papers) {
-  const expected = rank(people.map(person => {
+  // Worked out here from the published rules, not with the app's own grade() and rank().
+  const marked = people.map(person => {
     const bias = parseInt(person.id.slice(-4), 16) % 23
     const answers = baseKey(person.shift).map(([choice], i) => i < bias ? null : choice)
-    const shift = String(person.shift) as keyof Papers
-    return { candidate: person.id, birthDate: person.birthDate, shift: person.shift, ...grade(answers, key[shift]) }
-  }))
-  for (const person of expected.ranking) {
+    let raw = 0, wrong = 0
+    key[String(person.shift) as keyof Papers].forEach((accepted, i) => {
+      if (!accepted.length || (answers[i] && accepted.includes(answers[i]!))) raw += 1
+      else if (answers[i]) { raw -= 0.25; wrong++ }
+    })
+    return { candidate: person.id, birthDate: person.birthDate, shift: person.shift, raw, wrong }
+  })
+  const spread = (values: number[]) => {
+    const mean = values.reduce((a, b) => a + b, 0) / values.length
+    return { mean, sd: Math.sqrt(values.reduce((a, b) => a + (b - mean) ** 2, 0) / values.length) }
+  }
+  const all = spread(marked.map(row => row.raw))
+  const expected = marked.map(row => {
+    const own = spread(marked.filter(other => other.shift === row.shift).map(other => other.raw))
+    const value = own.sd ? (row.raw - own.mean) / own.sd * all.sd + all.mean : all.mean
+    return { ...row, normalised: Number(value.toFixed(2)) }
+  }).sort((a, b) => b.normalised - a.normalised || a.wrong - b.wrong ||
+    a.birthDate.localeCompare(b.birthDate) || a.candidate.localeCompare(b.candidate))
+    .map((row, index) => ({ ...row, rank: index + 1 }))
+  for (const person of expected) {
     const token = accessToken(person.candidate)
     const body = await ok(route.result(person.candidate), 'GET', undefined, token)
     assert.equal(body.rank, person.rank)
-    assert.equal(body.raw, person.points / 4)
+    assert.equal(body.raw, person.raw)
     assert.equal(body.normalised, person.normalised)
     assert.equal(body.selected, person.rank <= 3)
     assert.equal(body.version, 2)
@@ -252,17 +301,48 @@ async function checkFinal(key: Papers) {
   }
 }
 
-assert.ok(['seed','all','4','5','7','9','10','12','13','16'].includes(scenario), 'use all, 4, 5, 7, 9, 10, 12, 13 or 16')
+assert.ok(['seed','all','3','4','5','7','9','10','11','12','13','15','16'].includes(scenario), 'use all, 3, 4, 5, 7, 9, 10, 11, 12, 13, 15 or 16')
 await Promise.all([apps, alloc, scoring, results, gateway].map(base =>
   waitFor(base, () => ok(`${base}/health`), body => Boolean(body.service))))
-await activate()
+// Scenario 3, happy path, in a small side cycle: a cancelled centre moves its candidates, and the scan hub follows the new shift.
+async function cancelCentre() {
+  const cycle = `${exam}-move`
+  const ids = Array.from({ length: 4 }, (_, n) => fixtureId(`${cycle}/candidate/${n}`))
+  for (const [n, id] of ids.entries()) {
+    const created = await call(`${apps}/applications`, 'POST', { id, exam: cycle, preferences: [...districts], needs: 0, waived: true,
+      profile: { name: `Moved ${n + 1}`, birthDate: '1995-01-01' } })
+    assert.ok([201, 409].includes(created.status), JSON.stringify(created))
+  }
+  const roster = `${alloc}/cycles/${cycle}/roster`
+  await waitFor('side-cycle applicants', () => ok(roster), body => body.eligible === ids.length)
+  await ok(`${apps}/cycles/${cycle}/close`, 'POST')
+  const run = fixtureId(`${cycle}/allocation`)
+  if (!(await ok(roster)).runId) {
+    await waitFor('side-cycle intake', () => ok(roster), body => body.closed)
+    await ok(`${alloc}/allocation-runs`, 'POST', { id: run, exam: cycle, expectedCount: ids.length, pools: demoPools })
+    await waitFor('side-cycle draft', () => ok(`${alloc}/allocation-runs/${run}`), body => Boolean(body.digest))
+    await ok(`${alloc}/allocation-runs/${run}/activate`, 'POST')
+  }
+  await waitFor('side-cycle cards', () => ok(roster), body => body.ready === ids.length)
+  await waitFor('side-cycle scan roster', () => ok(`${scoring}/cycles/${cycle}/scans`), body => body.expected === ids.length)
+  const card = (id: string) => ok(route.card(id), 'GET', undefined, accessToken(id))
+  const before = await card(ids[0])
+  const centre = before.relocated ? before.relocated.centre : before.centre
+  await ok(`${alloc}/cycles/${cycle}/centres/${centre}/cancel`, 'POST', { reason: 'Venue flooded overnight' })
+  const moved = await waitFor('replacement card', () => card(ids[0]), value => value.state === 'ready' && value.centre !== centre)
+  assert.deepEqual(moved.relocated, { centre, reason: 'Venue flooded overnight' })
+  await waitFor('new shift at the scan hub', () => ok(`${scoring}/cycles/${cycle}/scans`), body =>
+    body.missing.find((seat: { candidate: string; shift: number }) => seat.candidate === ids[0])?.shift === moved.shift)
+}
+if (includes('3')) await cancelCentre()
+const seats = await activate()
 if (!['4','5'].includes(scenario)) {
-  await scan()
-  if (!['7','16'].includes(scenario)) {
+  await scan(seats)
+  if (!['3','7','15','16'].includes(scenario)) {
     await buildVersion(1)
     await release(1, !seedDemo)
     if (includes('9')) await objection()
-    if (!seedDemo && scenario !== '9') {
+    if (!seedDemo && !['9','11'].includes(scenario)) {
       const { key } = await buildVersion(2)
       const inbox = `${gateway}/department/${exam}/inbox`
       const availability = `${gateway}/department/${exam}/availability`

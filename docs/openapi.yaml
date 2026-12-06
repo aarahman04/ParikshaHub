@@ -195,6 +195,15 @@ paths:
                     maximum: 3
                   waived:
                     type: boolean
+                  lapsed:
+                    type: boolean
+                    description: Unpaid when intake closed.
+                  lateRefund:
+                    type: boolean
+                    description: A fee captured after the applicant lapsed was refunded automatically.
+                  paymentPending:
+                    type: boolean
+                    description: The gateway holds a capture that has not been reconciled yet.
                   submittedAt:
                     type: string
                     format: date-time
@@ -217,6 +226,7 @@ paths:
   /api/intake/applications/{id}/pay:
     post:
       summary: Pay the application fee through the local simulator
+      description: Returns 409 once the application has lapsed. A capture that still lands on a lapsed application (from a late callback or reconcile) is refunded at the gateway and the application then shows lateRefund. Retrying a timed-out payment is safe; it never captures twice.
       tags:
       - intake
       security:
@@ -362,6 +372,7 @@ paths:
   /api/intake/cycles/{exam}/close:
     post:
       summary: Seal intake and emit its expected count. With body {lapseUnpaid:true} this is the fee cutoff, and still-unpaid applications lapse.
+      description: Before lapsing anyone the service asks the gateway whether each pending applicant was charged, under the same lock that payments take. If the gateway does not answer, nothing changes and the call returns 503; retry it.
       tags:
       - intake
       security:
@@ -623,6 +634,15 @@ paths:
           type: integer
           minimum: 0
           maximum: 1500
+      - name: limit
+        in: query
+        required: false
+        description: Rows of the candidate list to return. The board asks for the whole live-cycle cap.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1500
+          default: 100
       responses:
         '200':
           description: OK.
@@ -689,10 +709,13 @@ paths:
                             maximum: 3
                           - type: 'null'
                         seat:
+                          description: Room (seat pool) and seat number, for example NANDIPUR-0-1.
                           anyOf:
-                          - type: integer
-                            minimum: 1
-                            maximum: 1200
+                          - type: string
+                          - type: 'null'
+                        name:
+                          anyOf:
+                          - type: string
                           - type: 'null'
                       required:
                       - id
@@ -798,6 +821,27 @@ paths:
         default:
           $ref: '#/components/responses/RequestError'
   /api/exam/candidates/{id}/photo:
+    get:
+      summary: Read the candidate's current photo as PNG
+      tags:
+      - exam
+      security:
+      - Candidate: []
+      - Board: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: PNG bytes.
+          content:
+            image/png: {}
+        default:
+          $ref: '#/components/responses/RequestError'
     put:
       summary: Save a base64 PNG and prioritise its card replacement
       tags:
@@ -863,6 +907,15 @@ paths:
                   maximum: 3
                 unreadable:
                   type: boolean
+                answers:
+                  description: The candidate's 150 marks (A to D, or null for a blank). Omitted, the sheet is a deterministic fixture.
+                  type: array
+                  minItems: 150
+                  maxItems: 150
+                  items:
+                    type: string
+                    enum: [A, B, C, D]
+                    nullable: true
               required:
               - candidate
               - shift
@@ -1169,6 +1222,26 @@ paths:
                       - candidate
                       - sha
                       - reason
+                  uploads:
+                    type: array
+                    description: Up to 4,500 most recent uploads with their state and the candidate's shift.
+                    items:
+                      type: object
+                      additionalProperties: true
+                  absent:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                  missing:
+                    type: array
+                    description: Roster seats with neither an accepted sheet nor an absence.
+                    items:
+                      type: object
+                      additionalProperties: true
+                  locked:
+                    type: boolean
+                    description: An answer key exists, so attendance can no longer change.
                 required:
                 - expected
                 - accepted
@@ -1179,7 +1252,7 @@ paths:
           $ref: '#/components/responses/RequestError'
   /api/scan/cycles/{exam}/scoring:
     get:
-      summary: Read scoring runs and objection statuses
+      summary: Read scoring runs (with forced-crash count) and objection statuses
       tags:
       - scan
       security:
@@ -1203,7 +1276,8 @@ paths:
           $ref: '#/components/responses/RequestError'
   /api/scan/cycles/{exam}/keys/latest:
     get:
-      summary: Read the current published answer key
+      summary: Read the current answer key's version and reason
+      description: The per-shift papers are returned only to the board's operator token, so a key cannot leak before its scheduled release.
       tags:
       - scan
       security: []
@@ -1333,6 +1407,77 @@ paths:
                 - state
         default:
           $ref: '#/components/responses/RequestError'
+  /api/scan/candidates/{id}/sheets/{exam}:
+    get:
+      summary: The candidate's scanned answers beside one released key revision, for the answer-sheet page
+      description: The scan service first asks the results service whether this revision has been released to the candidate. Before release it answers 404, so the key never shows early.
+      tags:
+      - scan
+      security:
+      - Candidate: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      - name: version
+        in: query
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+      responses:
+        '200':
+          description: exam, version, kind, shift, answers (150, A-D or null) and key (150 accepted-answer lists; empty means dropped).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '404':
+          description: No scanned sheet, or this revision is not released yet.
+        '503':
+          description: The results service did not answer, so release could not be checked.
+  /api/scan/uploads/{exam}/{candidate}/{sha}/image:
+    get:
+      summary: The bytes received for an upload, for the board's manual-review preview
+      tags:
+      - scan
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: candidate
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: sha
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+      responses:
+        '200':
+          description: The received chunks joined in offset order.
+          content:
+            image/png: {}
+        '404':
+          description: No bytes received for this upload.
   /api/scan/objections/{id}/decision:
     post:
       summary: Uphold and refund or reject a paid objection
@@ -1649,6 +1794,58 @@ paths:
                   - rank
         default:
           $ref: '#/components/responses/RequestError'
+  /api/results/cycles/{exam}/ranking:
+    get:
+      summary: Staff view of every scored candidate in the newest snapshot, released or not
+      tags:
+      - results
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,39}$
+      responses:
+        '200':
+          description: Rows ordered by rank, with candidate, version, kind, shift, raw, normalised, rank, correct, wrong, blank and selected.
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/results/jobs:
+    get:
+      summary: Queue counts and recent jobs for every topic, without job bodies
+      tags:
+      - results
+      security:
+      - Board: []
+      responses:
+        '200':
+          description: For each topic, BullMQ counts (waiting, active, delayed, failed, completed, prioritized) and up to 15 recent jobs with id, state, attempts, trace, exam, failedReason, queuedAt and finishedAt.
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/intake/applications/{id}/redeliver:
+    post:
+      summary: Demo fault. The gateway sends its signed success callback twice at once
+      description: Exactly one payment is recorded. Answers 409 when the gateway holds no capture for the application.
+      tags:
+      - intake
+      security:
+      - Candidate: []
+      - Board: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: The two callback statuses and the recorded payment reference.
+        default:
+          $ref: '#/components/responses/RequestError'
   /api/intake/cycles/{exam}/unpaid:
     get:
       summary: List open applications still waiting for payment (up to 200)
@@ -1687,7 +1884,7 @@ paths:
           $ref: '#/components/responses/RequestError'
   /api/exam/cycles/{exam}/centres/{center}/cancel:
     post:
-      summary: Cancel a centre before any sheet arrives and reseat its candidates elsewhere, all or nothing (202, or 409 with nothing changed)
+      summary: Cancel a centre before any sheet upload starts and reseat its candidates elsewhere, all or nothing (202, or 409 with nothing changed). Moved candidates see a relocation notice on their new card.
       tags:
       - exam
       security:
@@ -1719,7 +1916,7 @@ paths:
           $ref: '#/components/responses/RequestError'
   /api/scan/cycles/{exam}/absences/{candidate}:
     put:
-      summary: Record a roster candidate as absent; refused once a sheet or an answer key exists
+      summary: Record a roster candidate as absent; refused (409) once any upload for them has started or an answer key exists. An upload is likewise refused while an absence is recorded.
       tags:
       - scan
       security:
@@ -1891,6 +2088,36 @@ paths:
                 $ref: '#/components/schemas/Capture'
         default:
           $ref: '#/components/responses/RequestError'
+  /captures/{id}/refund:
+    post:
+      summary: Refund a fee that was captured after the applicant lapsed
+      tags:
+      - Simulator
+      security:
+      - Board: []
+      servers:
+      - url: http://gateway:3000
+        description: Inside the Compose network.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Refunded; repeating the call keeps the first refund time.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  refundedAt:
+                    type: string
+                    format: date-time
+        '404':
+          description: No capture for this applicant.
   /captures/{id}/deliver:
     post:
       summary: Deliver or replay the signed fee callback
@@ -2374,9 +2601,21 @@ components:
           minimum: 1
           maximum: 3
         seat:
-          type: integer
-          minimum: 1
-          maximum: 1200
+          type: string
+          description: Room (seat pool) and seat number, as printed on the PDF, for example NANDIPUR-0-1.
+        relocated:
+          description: Set when the candidate was moved off a cancelled centre; the portal shows it beside the new card.
+          anyOf:
+          - type: object
+            properties:
+              centre:
+                type: string
+              reason:
+                type: string
+            required:
+            - centre
+            - reason
+          - type: 'null'
       required:
       - state
     Upload:
@@ -2443,6 +2682,15 @@ components:
           type: string
           minLength: 5
           maxLength: 300
+        vacancies:
+          type: integer
+          minimum: 1
+          maximum: 3200
+          default: 3
+        crashOnce:
+          type: boolean
+          default: false
+          description: Fault drill (ALLOW_FAULTS only). Kills the score worker once after a mark commits.
         papers:
           type: object
           properties:
@@ -2633,6 +2881,17 @@ components:
         rank:
           type: integer
           minimum: 1
+        candidates:
+          type: integer
+          description: Candidates ranked in this revision.
+        selectedCount:
+          type: integer
+          description: Seats filled, the smaller of vacancies and candidates.
+        cutoff:
+          anyOf:
+          - type: number
+          - type: 'null'
+          description: Normalised mark of the last selected rank.
         correct:
           type: integer
           minimum: 0

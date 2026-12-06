@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
-import { ArrowRight, ArrowUpRight, BadgeCheck, BellRing, Building2, Compass, CalendarClock, Check, ClipboardList, FileScan, LayoutDashboard, LogOut,
-  MapPin, RefreshCw, ScanLine, Send, Ticket, Undo2, UserX, UsersRound, Wallet } from 'lucide-react'
+import { Activity as ActivityIcon, ArrowRight, ArrowUpRight, BadgeCheck, BellRing, Building2, Compass, CalendarClock, Check, ClipboardList, FileScan, LayoutDashboard, LogOut,
+  MapPin, Plus, RefreshCw, ScanLine, Send, Ticket, Undo2, UserX, UsersRound, Wallet } from 'lucide-react'
 import { Brand, Bubbles, Message, SheetArt, Skeleton, Status, Toast, centreName, dateTime, demoToken, number, pools,
   request, transition } from './shared'
 import type { Activity } from './shared'
+import { JobsView, KeyEditor, Ranking, ReviewRow, SheetDesk } from './board-tools'
+import type { Rank, Upload } from './board-tools'
+import { apply, object, samples } from './demo'
 
 const sections = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, desc: 'You are the exam board. Work through the six stages below in order. Every page tells you what to do there.' },
@@ -14,15 +17,16 @@ const sections = [
   { id: 'scans', label: 'Answer sheets', icon: ScanLine, desc: 'Accept scanned sheets and resolve the ones the reader could not mark.' },
   { id: 'scoring', label: 'Keys and scoring', icon: ClipboardList, desc: 'Publish answer keys, decide objections and rescore every shift.' },
   { id: 'publication', label: 'Publication', icon: BadgeCheck, desc: 'Schedule result revisions and follow candidate notices.' },
+  { id: 'jobs', label: 'Jobs and failures', icon: ActivityIcon, desc: 'Every background job, whether it failed, and proof that it recovered.' },
 ] as const
 type Section = typeof sections[number]['id']
-type Seat = { id: string; shift: number | null; seat: number | null; centre: string | null; card: string | null }
+type Seat = { id: string; name: string | null; shift: number | null; seat: string | null; centre: string | null; card: string | null }
 type Application = { submitted: number; paid: number; waived: number; pending: number; lapsed: number; closed: boolean }
 type Centre = { center: string; district: string; shift: number; capacity: number; seated: number; cancelled: string | null }
 type Roster = { eligible: number; ready: number; queued: number; closed: boolean; runId: string | null; centres: Centre[]; candidates: Seat[] }
 type Review = { candidate: string; sha: string; reason: string }
 type Scans = { expected: number; accepted: number; review: number; queued: number; reviews: Review[]; locked: boolean
-  absent: { candidate: string; reason: string }[]; missing: { candidate: string; shift: number }[] }
+  absent: { candidate: string; reason: string }[]; missing: { candidate: string; shift: number }[]; uploads: Upload[] }
 type Unpaid = { id: string; name: string | null; submittedAt: string }
 type Delivery = { revision: number; releasedAt: string; selected: unknown[] }
 type Score = { version: number; kind: string; reason: string; finishedAt: string | null; expectedCount: number; scored: number }
@@ -31,15 +35,22 @@ type Scoring = { runs: Score[]; objections: Objection[] }
 type Publication = { version: number; kind: string; releaseAt: string | null; published: boolean; selected: number; reached: number }
 type Releases = { now: string; publications: Publication[] }
 type Data = { intake?: Application; roster?: Roster; scans?: Scans; scoring?: Scoring; release?: Releases
-  unpaid?: Unpaid[]; inbox?: Delivery[]; department?: { online: boolean } }
+  unpaid?: Unpaid[]; inbox?: Delivery[]; department?: { online: boolean }; ranking?: Rank[]; key?: { papers: Record<'1' | '2' | '3', string[][]> } }
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 const cycleLabel = (name: string) => name === 'demo' ? 'Recruitment Examination' : centreName(name)
 const itemLabel = (state: string) => state.replaceAll('-', ' ').replace(/^\w/, c => c.toUpperCase())
 const sectionIndex = (id: Section) => sections.findIndex(item => item.id === id)
 
 export function Board() {
-  const [section, setSection] = useState<Section>('overview')
-  const [cycle, setCycle] = useState(sessionStorage.getItem('pariksha-cycle') ?? 'demo')
+  const [section, setSection] = useState<Section>(() => {
+    const asked = new URLSearchParams(location.search).get('section')
+    return sections.some(item => item.id === asked) ? asked as Section : 'overview'
+  })
+  const [cycle, setCycle] = useState(() => {
+    const asked = new URLSearchParams(location.search).get('cycle')
+    if (asked && /^[a-z][a-z0-9-]{1,39}$/.test(asked)) sessionStorage.setItem('pariksha-cycle', asked)
+    return sessionStorage.getItem('pariksha-cycle') ?? 'demo'
+  })
   const [entry, setEntry] = useState(cycle)
   const [token, setToken] = useState(sessionStorage.getItem('pariksha-board') ?? '')
   const [signIn, setSignIn] = useState('')
@@ -53,16 +64,19 @@ export function Board() {
     const current = ++generation.current
     const base = `cycles/${cycle}`
     const result = await Promise.allSettled([
-      request(`intake/${base}/applications`, { token }), request(`exam/${base}/roster`, { token }),
+      request(`intake/${base}/applications`, { token }), request(`exam/${base}/roster?limit=1500`, { token }),
       request(`scan/${base}/scans`, { token }), request(`scan/${base}/scoring`, { token }),
       request(`results/${base}/publications`, { token }), request(`intake/${base}/unpaid`, { token }),
       request(`department/${cycle}/inbox`, { token }), request(`department/${cycle}/availability`, { token }),
+      request(`results/${base}/ranking`, { token }), request(`scan/${base}/keys/latest`, { token }),
     ])
     if (current !== generation.current) return
-    const [intake, roster, scans, scoring, release, unpaid, inbox, department] = result.map(item => item.status === 'fulfilled' ? item.value : undefined)
-    setData({ intake, roster, scans, scoring, release, unpaid, inbox, department })
-    setOffline(result.every(item => item.status === 'rejected') ? 'The board could not load. Check your access code or wait for the services to start.' :
-      result.some(item => item.status === 'rejected') ? 'Some services are unavailable. Records from the others are shown below.' : '')
+    const [intake, roster, scans, scoring, release, unpaid, inbox, department, ranking, key] = result.map(item => item.status === 'fulfilled' ? item.value : undefined)
+    setData({ intake, roster, scans, scoring, release, unpaid, inbox, department, ranking, key })
+    // The key lookup answers 404 until a key exists, which is not an outage.
+    const core = result.slice(0, 9)
+    setOffline(core.every(item => item.status === 'rejected') ? 'The board could not load. Check your access code or wait for the services to start.' :
+      core.some(item => item.status === 'rejected') ? 'Some services are unavailable. Records from the others are shown below.' : '')
     setLoading(false)
   }, [cycle, token])
   useEffect(() => {
@@ -75,15 +89,13 @@ export function Board() {
   }, [refresh, token])
 
   const api = (path: string, method = 'GET', body?: object) => request(path, { method, body, token })
-  const { intake, roster, scans, scoring, release, unpaid, inbox, department } = data
+  const { intake, roster, scans, scoring, release, unpaid, inbox, department, ranking, key } = data
+  const names = new Map((roster?.candidates ?? []).map(item => [item.id, item.name ?? `Candidate ${item.id.slice(0, 8)}`]))
   const latest = scoring?.runs[0]
   const published = release?.publications.find(item => item.published)
   const base = `cycles/${cycle}`
   const current = sections.find(item => item.id === section)!
-  const [reason, setReason] = useState('')
-  const [vacancies, setVacancies] = useState(3)
-  const [reviewText, setReviewText] = useState('')
-  const [reviewReason, setReviewReason] = useState('')
+  const [scanned, setScanned] = useState<Record<string, string>>({})
   const [absenceReason, setAbsenceReason] = useState('Did not attend the examination')
   const [cancelCentre, setCancelCentre] = useState('')
   const [cancelReason, setCancelReason] = useState('')
@@ -109,9 +121,9 @@ export function Board() {
   function switchCycle(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     sessionStorage.setItem('pariksha-cycle', entry)
+    history.replaceState(null, '', `/board?cycle=${entry}`)
     transition(() => {
       setSelection(null)
-      setReason('')
       setStatus({})
       setCycle(entry)
     }, 'swap')
@@ -174,16 +186,16 @@ export function Board() {
   const released = release?.publications.filter(item => item.published) ?? []
   const unreleased = release?.publications.find(item => !item.published)
   // One plain instruction per page, worked out from where the cycle stands.
-  const guide: { text: string; go?: Section } = (() => {
+  const guide: { text: string; go?: Section; next?: string } = (() => {
     switch (section) {
       case 'applications':
         if (intake?.closed) return { text: 'Applications are closed. Next, assign seats.', go: 'allocation' }
-        if (!intake?.submitted) return { text: 'No one has applied to this exam yet. Open the candidate portal, choose New application, and apply as one or more people. They then appear here.' }
-        if (intake.pending) return { text: `${intake.pending} applicant${intake.pending === 1 ? ' has' : 's have'} not paid. Wait for them, approve a fee waiver below, or press Close intake at fee cutoff to stop taking applications now.` }
-        return { text: 'Everyone has paid. When you want to stop taking applications, press Close intake.' }
+        if (!intake?.submitted) return { text: 'No one has applied yet. Press Add 8 sample applicants: eight people apply from the portal, most pay, one payment is still pending and one is unpaid. They appear below within seconds. You can also apply yourself in the candidate portal.', next: 'simulate' }
+        if (intake.pending) return { text: `${intake.pending} applicant${intake.pending === 1 ? ' has' : 's have'} not paid. Approve a fee waiver for one of them in Fee waivers below if you like, then press Close intake at fee cutoff. Anyone still unpaid lapses.`, next: 'close' }
+        return { text: 'Everyone has paid. Press Close intake to stop taking applications.', next: 'close' }
       case 'allocation':
         if (!intake?.closed) return { text: 'Close applications first. Seats are assigned once the list of candidates is final.', go: 'applications' }
-        if (!roster?.runId) return { text: 'Press Freeze roster and issue cards. Every candidate gets a seat, by district choice and in the order they applied.' }
+        if (!roster?.runId) return { text: 'Press Freeze roster and issue cards. Every candidate gets a seat, by district choice and in the order they applied.', next: 'freeze' }
         return { text: 'Seats are assigned and admit cards are being made. You can still cancel a centre below until answer sheets arrive. Next, check the admit cards.', go: 'cards' }
       case 'cards':
         if (!roster?.runId) return { text: 'Assign seats first. Each seat gets an admit card.', go: 'allocation' }
@@ -193,17 +205,25 @@ export function Board() {
         if (!scans?.expected) return { text: 'Assign seats first. Sheets can only be accepted for candidates on the frozen roster.', go: 'allocation' }
         if (sheetsSettled) return { text: 'Every candidate has a sheet or is recorded absent. Next, publish the answer key.', go: 'scoring' }
         if (scans.review) return { text: 'Some sheets could not be read. Type in the marks or dismiss them in the review queue below.' }
-        return { text: 'If anyone missed the exam, press Record absent next to them. Then press Upload demo sheets to scan everyone else’s answers.' }
+        return { text: 'Every person needs a sheet or an absence. Quickest: press Fill everyone left with sample answers. Or, for one person, press Fill in sheet, choose how many they got right and wrong, and press Scan and upload.', next: 'fill-all' }
       case 'scoring':
         if (!sheetsSettled) return { text: 'Finish the answer sheets first.', go: 'scans' }
-        if (!latest) return { text: 'Type a reason and press Publish provisional key. Every sheet is then marked.' }
+        if (!latest) return { text: 'Type a reason in the key below (for example: Provisional key after the exam) and press Publish provisional key. Every sheet is then marked and ranked.', next: 'publish-key' }
         if (!latest.finishedAt) return { text: 'Marking is running. The count updates by itself.' }
         if (unreleased) return { text: 'Marking is finished. Release this result to candidates on the Publication page.', go: 'publication' }
-        if (latest.kind === 'provisional') return { text: 'Candidates have their provisional scores. Decide any objections below, then type a reason and press Publish revised key to fix the final key.' }
+        if (latest.kind === 'provisional' && !scoring?.objections.length) return { text: 'Candidates can now object to answers. Press A candidate objects to question 4 below to file one, or object from the candidate portal.', next: 'object' }
+        if (latest.kind === 'provisional' && scoring?.objections.some(item => item.state === 'filed')) return { text: 'Press Uphold and refund on the objection below. The candidate gets their ₹100 back.', next: 'decide' }
+        if (latest.kind === 'provisional' && scoring?.objections.some(item => !['upheld', 'rejected'].includes(item.state))) return { text: 'The objection fee or refund is being processed. This takes a few seconds; the status below updates by itself.' }
+        if (latest.kind === 'provisional') {
+          const upheld = [...new Set(scoring?.objections.filter(item => item.state === 'upheld').map(item => item.question))]
+          return { text: upheld.length ? `You upheld question ${upheld.join(', ')}. In the key below, set Question to ${upheld[0]} and press Drop this question (or tick two answers and press Add change). Then type a reason and press Publish revised key.`
+            : 'No objection was upheld. Type a reason in the key below and press Publish revised key to make the key final.', next: 'publish-key' }
+        }
         return { text: 'The final key is marked and released. See the results on the Publication page.', go: 'publication' }
+      case 'jobs': return { text: 'Watch this page while you break a worker. Counts change live; a job that recovered shows more than one attempt.' }
       case 'publication':
         if (!release?.publications.length) return { text: 'Nothing to publish yet. Mark the sheets first.', go: 'scoring' }
-        if (unreleased) return { text: `Revision ${unreleased.version} is ready. Press Release now (demo) to show it to candidates, or pick a release minute and press Schedule.` }
+        if (unreleased) return { text: `Revision ${unreleased.version} is ready. Press Release now (demo) to show it to candidates, or pick a release minute and press Schedule.`, next: 'release' }
         if (released.some(item => item.kind === 'final')) return { text: 'The final result is out. Candidates see it in the portal, and the selection list goes to the departments below.' }
         return { text: 'The provisional result is out. Go back to Keys and scoring to publish the final key.', go: 'scoring' }
       default: return { text: '' }
@@ -217,7 +237,7 @@ export function Board() {
     <main className="sign-in stage">
       <section className="welcome"><div className="welcome-copy"><p className="kicker">Board workspace</p>
         <h1>Run the exam cycle</h1><p>Intake, seating, answer sheets, scoring and publication for the Saptagiri recruitment examination, in one place.</p>
-        <p>New here? <a href="/tour">Take the guided run</a> first.</p></div>
+        <p>Use this side as exam staff. Apply as candidates in the <a href="/candidate">candidate portal</a> first, then run each stage here.</p></div>
         <SheetArt title="Answer sheet, shift 2"/></section>
       <section className="auth-panel"><h2>Sign in</h2><p>Use the access code issued to board staff.</p>
         <form onSubmit={event => { event.preventDefault(); login(signIn) }}>
@@ -237,7 +257,6 @@ export function Board() {
         <item.icon size={17}/><span>{item.label}</span>
         {index > 0 && <i className={`nav-dot${workflow[index - 1]?.done ? ' done' : ''}`} aria-hidden="true"/>}</button>)}</nav>
       <div className="sidebar-bottom">
-        <a href="/tour">Guided run <ArrowUpRight size={15}/></a>
         <a href={`/candidate?cycle=${encodeURIComponent(cycle)}`}>Candidate portal <ArrowUpRight size={15}/></a>
         <div className="operator"><div className="operator-avatar">SB</div><span><b>Board operator</b><small>Local demo workspace</small></span>
           <button onClick={logout} aria-label="Sign out" title="Sign out"><LogOut size={16}/></button></div>
@@ -248,15 +267,26 @@ export function Board() {
       <form className="cycle-picker" onSubmit={switchCycle}><label htmlFor="cycle">Exam cycle</label>
         <input id="cycle" value={entry} onChange={event => setEntry(event.target.value)} pattern="[a-z][a-z0-9\-]{1,39}" required/>
         <button className="button secondary small" disabled={entry === cycle}>Open</button></form>
+      <button className="button ghost small" title="Leave this exam as it is and run a fresh one from the start" onClick={() => {
+        if (!confirm('Start a new exam? This one stays as it is; you can reopen it by typing its name.')) return
+        const fresh = `board-${Math.random().toString(36).slice(2, 7)}`
+        sessionStorage.setItem('pariksha-cycle', fresh)
+        history.replaceState(null, '', `/board?cycle=${fresh}`)
+        transition(() => { setSelection(null); setStatus({}); setEntry(fresh); setCycle(fresh); setSection('applications') }, 'swap')
+      }}><Plus size={15}/> Start a new exam</button>
       <button className={`icon-button${spinning ? ' spinning' : ''}`} aria-label="Refresh workspace" title="Refresh workspace"
         onClick={() => { setSpinning(true); void refresh().finally(() => setTimeout(() => setSpinning(false), 400)) }}><RefreshCw size={17}/></button>
     </header>
-    <main className="content stage" key={section + cycle}>
+    <main className="content stage" key={section + cycle} data-want={guide.next}>
       <div className="page-heading"><div><h1>{section === 'overview' ? cycleLabel(cycle) : current.label}</h1><p>{current.desc}</p></div>
         {section === 'overview' && <Status tone={published?.kind === 'final' ? 'good' : 'warn'}>{activeName}</Status>}</div>
       <Message error={offline}/>
       {section !== 'overview' && guide.text && !loading && <div className="direction" role="note"><Compass size={20}/>
         <div><b>What to do here</b><p>{guide.text}</p></div>
+        {guide.next && <button className="button secondary small" onClick={() => {
+          const target = document.querySelector<HTMLElement>(`[data-next="${guide.next}"]`)
+          target?.scrollIntoView({ behavior: 'smooth', block: 'center' }); target?.focus({ preventScroll: true })
+        }}>Show me</button>}
         {guide.go && <button className="button secondary small" onClick={() => change(guide.go!)}>Go to {label(guide.go).toLowerCase()} <ArrowRight size={15}/></button>}</div>}
       {loading ? <><div className="metrics">{[0, 1, 2, 3].map(i => <div className="metric" key={i}><Skeleton rows={2}/></div>)}</div>
         <section className="panel"><Skeleton rows={5}/></section></> : <>
@@ -288,13 +318,15 @@ export function Board() {
         <Pane title="Intake" desc="Closing intake is the fee cutoff. Applications still unpaid at that moment lapse and are not seated."
           aside={<Status tone={intake?.closed ? 'good' : 'warn'}>{intake?.closed ? 'Closed' : 'Accepting applications'}</Status>}>
           <div className="inline-actions">
-          {intake?.pending && !intake.closed ? <button className="button primary" disabled={disabled || !(intake.paid + intake.waived)}
+          {!intake?.closed && <button className="button secondary" data-next="simulate" disabled={disabled} onClick={() => void act('Eight people are applying and paying…',
+            'Eight sample applicants applied. They are listed below.', () => apply(cycle, samples(8, intake?.submitted ?? 0)))}><Plus size={16}/> Add 8 sample applicants</button>}
+          {intake?.pending && !intake.closed ? <button className="button primary" data-next="close" disabled={disabled || !(intake.paid + intake.waived)}
             onClick={() => {
               if (!confirm(`Close intake now? ${intake.pending} unpaid application${intake.pending === 1 ? '' : 's'} will lapse and cannot be paid afterwards.`)) return
               void act('Checking late payments and closing intake…', 'Intake closed. Unpaid applications lapsed.',
                 () => api(`intake/${base}/close`, 'POST', { lapseUnpaid: true }))
             }}>Close intake at fee cutoff</button> :
-          <button className="button primary" disabled={disabled || intake?.closed || !intake?.submitted}
+          <button className="button primary" data-next="close" disabled={disabled || intake?.closed || !intake?.submitted}
             onClick={() => void act('Closing intake…', 'Intake closed.', () => api(`intake/${base}/close`, 'POST'))}>Close intake</button>}
           <a className="button secondary" href={`/candidate?cycle=${encodeURIComponent(cycle)}`}>Open candidate portal <ArrowUpRight size={16}/></a></div>
           {Boolean(intake?.pending) && !intake?.closed && <p className="hint">{intake?.pending} application{intake?.pending === 1 ? ' is' : 's are'} still waiting for payment. Approve a waiver below, or close at the fee cutoff to lapse them.</p>}
@@ -318,7 +350,7 @@ export function Board() {
             <SeatBar label="Regular" total={36}/><SeatBar label="Ground floor" total={12}/><SeatBar label="Scribe" total={12}/><SeatBar label="Both" total={12}/>
           </article>)}</div>
           <div className="inline-actions"><button className="button primary" disabled={disabled || Boolean(roster?.runId) || !intake?.submitted || Boolean(intake?.pending)}
-            onClick={draft}><MapPin size={16}/> Freeze roster and issue cards</button></div>
+            data-next="freeze" onClick={draft}><MapPin size={16}/> Freeze roster and issue cards</button></div>
         </Pane>
         {roster?.runId && <Pane title="Centres" desc="Cancelling a centre reseats its candidates in compatible free seats elsewhere and issues them new admit cards. Their old QR codes stop working.">
           <div className="table-scroll"><table><thead><tr><th>Centre</th><th>Shift</th><th>Seated</th><th>Status</th></tr></thead>
@@ -348,40 +380,25 @@ export function Board() {
         <RosterTable seats={roster?.candidates ?? []}/>
       </>}
       {section === 'scans' && <>
-        <Pane title="Scanning hub" desc="Sheets arrive in chunks, so an interrupted upload resumes where it stopped.">
-          {Boolean(scans?.expected) && <Progress value={scans?.accepted ?? 0} total={(scans?.expected ?? 0) - (scans?.absent.length ?? 0)} label="Sheets accepted"/>}
-          <div className="inline-actions"><button className="button primary" disabled={disabled || !scans?.missing.length}
-            onClick={() => void act('Uploading generated sheets…', 'Scan jobs queued. The count updates as sheets are accepted.', async () => {
-              for (const seat of scans?.missing ?? []) await scanCandidate(seat)
-            })}><ScanLine size={17}/> Upload demo sheets</button>
-            {!scans?.expected && <span className="hint">Sheets can be uploaded once the roster is frozen.</span>}</div>
-        </Pane>
-        {Boolean(scans?.expected) && <Pane title="Attendance" desc="Record a candidate who did not sit the exam. Scoring then proceeds without their sheet. Attendance locks when the first answer key is published."
+        <Pane title="Answer sheets" desc="After the exam, each paper sheet is scanned and uploaded in two pieces. The reader then marks it. Fill in what each person answered."
           aside={scans?.absent.length ? <Status tone="neutral">{scans.absent.length} absent</Status> : undefined}>
-          {scans?.locked ? null : <label>Reason recorded with an absence<input value={absenceReason} onChange={event => setAbsenceReason(event.target.value)}/></label>}
-          <div className="table-scroll"><table><thead><tr><th>Candidate</th><th>Shift</th><th>Status</th><th/></tr></thead><tbody>
-            {scans?.absent.map(item => <tr key={item.candidate}><td className="mono">{item.candidate}</td><td>—</td>
-              <td><Status tone="neutral">Absent: {item.reason}</Status></td>
-              <td>{!scans.locked && <button className="button ghost small" disabled={disabled} onClick={() => void act('Removing absence…', 'Absence removed.',
-                () => api(`scan/${base}/absences/${item.candidate}`, 'DELETE'))}><Undo2 size={15}/> Remove</button>}</td></tr>)}
-            {scans?.missing.slice(0, 50).map(item => <tr key={item.candidate}><td className="mono">{item.candidate}</td><td>{item.shift}</td>
-              <td><Status tone="warn">No accepted sheet</Status></td>
-              <td><button className="button secondary small" disabled={disabled || absenceReason.trim().length < 5} onClick={() => void act('Recording absence…',
-                'Absence recorded.', () => api(`scan/${base}/absences/${item.candidate}`, 'PUT', { reason: absenceReason }))}><UserX size={15}/> Record absent</button></td></tr>)}
-            {!scans?.absent.length && !scans?.missing.length && <tr><td colSpan={4} className="empty-cell">Every candidate has an accepted sheet.</td></tr>}
-          </tbody></table></div>
-        </Pane>}
+          {Boolean(scans?.expected) && <Progress value={(scans?.accepted ?? 0) + (scans?.absent.length ?? 0)} total={scans?.expected ?? 0} label="Sheets scored or absent"/>}
+          {!scans?.expected ? <Empty>Sheets can be uploaded once the roster is frozen.</Empty> : <>
+            {!scans.locked && <label>Reason recorded when you mark someone absent<input value={absenceReason} onChange={event => setAbsenceReason(event.target.value)}/></label>}
+            <SheetDesk cycle={cycle} api={api} act={act} disabled={disabled} names={names} missing={scans.missing} uploads={scans.uploads ?? []}
+              absent={scans.absent} locked={scans.locked} absenceReason={absenceReason} paperKey={key?.papers}
+              onScanned={(candidate, marks) => setScanned(current => ({ ...current, [candidate]: marks }))}/>
+            {scans.missing.length > 1 && <div className="inline-actions"><button className="button ghost small" data-next="fill-all" disabled={disabled}
+              onClick={() => void act('Uploading sample sheets…', 'Sample sheets queued for everyone left.', async () => {
+                for (const seat of scans.missing) await scanCandidate(seat)
+              })}>Fill everyone left with sample answers</button></div>}</>}
+        </Pane>
         <Pane title="Review queue" desc="Enter the operator’s transcription for unclear marks, or dismiss a duplicate or corrupt upload."
           aside={scans?.reviews.length ? <Status tone="warn">{scans.reviews.length} waiting</Status> : undefined}>
-          {scans?.reviews.length ? scans.reviews.map(item => <div className="review" key={item.sha + item.candidate}><p><b>{item.reason}</b></p>
-            <p className="mono">{item.candidate}</p><label>Reason for the decision<input value={reviewReason} onChange={event => setReviewReason(event.target.value)} placeholder="At least five characters"/></label>
-            <label>Transcription<input value={reviewText} onChange={event => setReviewText(event.target.value.toUpperCase())} placeholder="150 marks, A to D, with - for a blank" className="mono"/>
-              <small className="counter">{reviewText.length} / 150</small></label>
-            <div className="inline-actions">{[true, false].map(accept => <button key={String(accept)} className={accept ? 'button primary' : 'button secondary'}
-              disabled={disabled || reviewReason.trim().length < 5 || (accept && !/^[A-D-]{150}$/.test(reviewText))}
-              onClick={() => void act('Saving review…', 'Review saved.', () => api(`scan/uploads/${cycle}/${item.candidate}/${item.sha}/review`,
-                'POST', { reason: reviewReason, answers: accept ? [...reviewText].map(value => value === '-' ? null : value) : undefined }))}>
-              {accept ? 'Accept transcription' : 'Dismiss upload'}</button>)}</div></div>) : <Empty>No sheets are waiting for review.</Empty>}
+          {scans?.reviews.length ? scans.reviews.map(item => <ReviewRow key={item.sha + item.candidate} cycle={cycle} token={token} item={item}
+            name={names.get(item.candidate) ?? item.candidate} scanned={scanned[item.candidate]} disabled={disabled}
+            onDecide={(reason, answers) => void act('Saving review…', 'Review saved.', () => api(`scan/uploads/${cycle}/${item.candidate}/${item.sha}/review`,
+              'POST', { reason, answers }))}/>) : <Empty>No sheets are waiting for review.</Empty>}
         </Pane>
       </>}
       {section === 'scoring' && <>
@@ -391,27 +408,29 @@ export function Board() {
             <div><b>Version {run.version}, {itemLabel(run.kind).toLowerCase()} key</b><p>{run.reason}</p></div>
             <Status tone={run.finishedAt ? 'good' : 'warn'}>{run.finishedAt ? `${run.scored} scored` : `${run.scored} of ${run.expectedCount}`}</Status>
           </li>)}</ol> : <Empty>No answer key yet. Publish the provisional key once every candidate has an accepted sheet or is recorded absent.</Empty>}
-          <form className="action-form" onSubmit={event => {
-            event.preventDefault()
-            void act('Queuing the scoring run…', 'Key saved. Rescoring runs in the background.',
-              () => api(`scan/${base}/keys`, 'PUT', { version: (latest?.version ?? 0) + 1,
-                kind: latest ? 'final' : 'provisional', reason, vacancies }))
-          }}><label>Reason for this revision<input required minLength={5} maxLength={300} value={reason} onChange={event => setReason(event.target.value)}
-            placeholder={latest ? 'What changed in the key' : 'Why this key is being published'}/></label>
-            <label>Vacancies<input required type="number" min={1} max={3200} value={vacancies} onChange={event => setVacancies(Number(event.target.value))}/></label>
-            <button className="button primary" disabled={disabled || !sheetsSettled || Boolean(latest && !latest.finishedAt)}>
-              {latest ? 'Publish revised key' : 'Publish provisional key'}</button></form>
+          <KeyEditor key={latest?.version ?? 0} papers={latest ? key?.papers : undefined} first={!latest} disabled={disabled}
+            ready={sheetsSettled && !(latest && !latest.finishedAt) && !scoring?.objections.some(item => item.state === 'filed')}
+            onPublish={(papers, reason, vacancies) => void act('Queuing the scoring run…', 'Key published. Every sheet is being marked again.',
+              () => api(`scan/${base}/keys`, 'PUT', { version: (latest?.version ?? 0) + 1, kind: latest ? 'final' : 'provisional', reason, vacancies, papers }))}/>
+          {scoring?.objections.some(item => item.state === 'filed') && <p className="hint">Decide every objection below before publishing a revised key.</p>}
         </Pane>
         <Pane title="Objections" desc="Upholding an objection refunds the candidate’s ₹100 fee.">
           {scoring?.objections.length ? scoring.objections.map(item => <div className="objection" key={item.id}>
             <div><b>Question {item.question}</b><p>{item.reason}</p></div>
             <div className="inline-actions"><Status tone={item.state === 'upheld' ? 'good' : item.state === 'rejected' ? 'bad' : 'neutral'}>{itemLabel(item.state)}</Status>
-            {item.state === 'filed' && [true, false].map(uphold => <button key={String(uphold)} className={uphold ? 'button primary small' : 'button secondary small'}
+            {item.state === 'filed' && [true, false].map(uphold => <button key={String(uphold)} data-next={uphold ? 'decide' : undefined} className={uphold ? 'button primary small' : 'button secondary small'}
               disabled={disabled} onClick={() => void act('Saving decision…', uphold ? 'Objection upheld. Refund requested.' : 'Objection rejected.',
                 () => api(`scan/objections/${item.id}/decision`, 'POST', { uphold }))}>{uphold ? 'Uphold and refund' : 'Reject'}</button>)}</div>
-          </div>) : <Empty>No objections filed.</Empty>}
+          </div>) : <Empty>No objections filed. Candidates file them from the Objections tab in their portal once the provisional key is out.</Empty>}
+          {latest?.kind === 'provisional' && latest.finishedAt && !scoring?.objections.some(item => item.state === 'filed') && <div className="inline-actions">
+            <button className="button secondary small" data-next="object" disabled={disabled} onClick={() => void act('Filing a sample objection with its ₹100 fee…',
+              'Objection filed.', async () => `${await object(cycle, 4, 'The key marks the wrong option for question 4.')}`)}>A candidate objects to question 4</button></div>}
+        </Pane>
+        <Pane title="Marks and ranking" desc="Every scored candidate under the newest key, before or after release.">
+          <Ranking rows={ranking ?? []} names={names}/>
         </Pane>
       </>}
+      {section === 'jobs' && <JobsView token={token} cycle={cycle}/>}
       {section === 'publication' && <>
         <Pane title="Publication schedule" desc="Candidates see a revision from its scheduled minute onward."
           aside={release?.now ? <span className="hint">Demo clock {dateTime(release.now)}</span> : undefined}>
@@ -427,7 +446,7 @@ export function Board() {
                 () => api(`results/${base}/publications/${item.version}`, 'PUT', { releaseAt: new Date(`${minute}:00+05:30`).toISOString() }))
             }}><label>Release minute (IST)<input required name="releaseMinute" type="datetime-local"/></label>
               <button className="button primary" disabled={disabled}><CalendarClock size={16}/> Schedule</button>
-              <button type="button" className="button secondary" disabled={disabled} onClick={() => void act('Releasing on the demo clock…',
+              <button type="button" className="button secondary" data-next="release" disabled={disabled} onClick={() => void act('Releasing on the demo clock…',
                 'Result revision released.', async () => {
                   // The demo clock keeps running, so read it now rather than from the last poll.
                   const { now } = await api(`results/${base}/publications`)
@@ -461,7 +480,7 @@ export function Board() {
           <button className="button secondary" disabled={disabled} onClick={() => void act('Loading selections…', 'Selection list loaded.',
             async () => setSelection(await api(`results/${base}/selections`)))}>Load selection list</button>
           {selection && (selection.length ? <div className="table-scroll reveal"><table><thead><tr><th>Rank</th><th>Candidate</th></tr></thead>
-            <tbody>{selection.map(item => <tr key={item.candidate}><td>{item.rank}</td><td className="mono">{item.candidate}</td></tr>)}</tbody></table></div> :
+            <tbody>{selection.map(item => <tr key={item.candidate}><td>{item.rank}</td><td>{names.get(item.candidate) ?? item.candidate}</td></tr>)}</tbody></table></div> :
             <Empty>No final selections have been released.</Empty>)}
         </Pane>
       </>}
@@ -490,11 +509,12 @@ function SeatBar({ label, total }: { label: string; total: number }) {
   return <div className="seat-bar"><span>{label}</span><span className="seat-dots" aria-hidden="true">{Array.from({ length: total / 6 }, (_, i) => <i key={i}/>)}</span><b>{total}</b></div>
 }
 function RosterTable({ seats }: { seats: Seat[] }) {
+  const needs = (item: Seat & { needs?: number }) => ['', 'Ground floor', 'Scribe', 'Ground floor and scribe'][item.needs ?? 0] || 'None'
   return <Pane title="Candidate roster" desc="Up to 100 eligible candidates for this cycle." aside={seats.length ? <span className="hint">{seats.length} shown</span> : undefined}>
-    <div className="table-scroll"><table><thead><tr><th>Candidate</th><th>Centre</th><th>Shift</th><th>Seat</th><th>Admit card</th></tr></thead>
-      <tbody>{seats.length ? seats.map(item => <tr key={item.id}><td className="mono">{item.id}</td>
+    <div className="table-scroll"><table><thead><tr><th>Candidate</th><th>Needs</th><th>Centre</th><th>Shift</th><th>Seat</th><th>Admit card</th></tr></thead>
+      <tbody>{seats.length ? seats.map(item => <tr key={item.id}><td>{item.name ?? 'Unnamed'}<small className="mono block">{item.id.slice(0, 8)}</small></td><td>{needs(item)}</td>
         <td>{centreName(item.centre)}</td><td>{item.shift ?? '—'}</td><td>{item.seat ?? '—'}</td>
         <td><Status tone={item.card === 'ready' ? 'good' : item.card ? 'warn' : 'neutral'}>{item.card ? itemLabel(item.card) : 'Awaiting allocation'}</Status></td></tr>) :
-        <tr><td colSpan={5} className="empty-cell">No eligible candidates yet. Candidates appear once their fee is paid or waived.</td></tr>}</tbody></table></div>
+        <tr><td colSpan={6} className="empty-cell">No eligible candidates yet. Candidates appear once their fee is paid or waived.</td></tr>}</tbody></table></div>
   </Pane>
 }
