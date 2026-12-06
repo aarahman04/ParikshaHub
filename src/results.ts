@@ -10,7 +10,9 @@ import { consume, departmentTopic, notificationTopic, snapshotTopic } from './qu
 import { hashBytes } from './storage.js'
 import { consumeDepartment } from './department.js'
 
-const now = (exam: string) => sql`COALESCE((SELECT value FROM exam_clocks WHERE exam=${exam}), clock_timestamp())`
+// A demo clock set to T keeps running from T, so a later scheduled release still happens on time.
+const ticking = sql`value + (clock_timestamp() - set_at)`
+const now = (exam: string) => sql`COALESCE((SELECT ${ticking} FROM exam_clocks WHERE exam=${exam}), clock_timestamp())`
 const iso = (time: string) => new Date(time).toISOString()
 const version = z.number().int().min(1).max(1000)
 const kind = z.enum(['provisional', 'final'])
@@ -107,8 +109,9 @@ export function resultRoutes() {
     if (process.env.ALLOW_FAULTS !== 'true') { res.sendStatus(404); return }
     const exam = examId.parse(req.params.exam)
     const { value } = z.object({ value: z.iso.datetime() }).parse(req.body)
-    const { rows } = await db.execute<{ value: string }>(sql`INSERT INTO exam_clocks VALUES (${exam},${value})
-      ON CONFLICT (exam) DO UPDATE SET value=excluded.value WHERE exam_clocks.value <= excluded.value RETURNING value`)
+    const { rows } = await db.execute<{ value: string }>(sql`INSERT INTO exam_clocks (exam,value) VALUES (${exam},${value})
+      ON CONFLICT (exam) DO UPDATE SET value=excluded.value, set_at=clock_timestamp()
+      WHERE exam_clocks.value + (clock_timestamp() - exam_clocks.set_at) <= excluded.value RETURNING value`)
     res.status(rows.length ? 200 : 409).json(rows.length ? { value: iso(rows[0].value) } : { error: 'The publication clock only moves forward.' })
   })
   return routes
@@ -136,7 +139,7 @@ export async function dispatchPublications() {
         const { rows } = await tx.execute<{ exam: string; version: number; trace: string; reason: string; release_at: string }>(sql`
           UPDATE result_snapshots s SET notified=true FROM (
             SELECT exam,version FROM result_snapshots WHERE kind='final' AND NOT notified AND release_at <=
-              COALESCE((SELECT value FROM exam_clocks c WHERE c.exam=result_snapshots.exam),clock_timestamp())
+              COALESCE((SELECT ${ticking} FROM exam_clocks c WHERE c.exam=result_snapshots.exam),clock_timestamp())
               ORDER BY release_at LIMIT 5 FOR UPDATE SKIP LOCKED
           ) due WHERE s.exam=due.exam AND s.version=due.version RETURNING s.exam,s.version,s.trace,s.reason,s.release_at`)
         for (const data of rows) {

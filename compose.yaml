@@ -25,6 +25,7 @@ x-allocation: &allocation
   <<: *common
   SERVICE: allocation
   DATABASE_URL: postgres://allocation:local-allocation@postgres/allocation
+  SCORING_URL: http://scoring:3000
 
 x-scoring: &scoring
   <<: *common

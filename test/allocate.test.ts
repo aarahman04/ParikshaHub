@@ -54,6 +54,17 @@ test('an earlier flexible candidate moves to an equivalent in-district seat to f
   check(roster, inventory, plan)
 })
 
+test('a flexible candidate moves to another district so a ground-floor candidate is seated', () => {
+  // Audit case: the flexible candidate held the only ground-floor seat in A while B had a free regular seat.
+  const roster = [candidate(1, 0), candidate(2, 0), candidate(3, 1, ['A', 'C', 'D'])]
+  const inventory = [pool('A0', 'A', 0), pool('A1', 'A', 1), pool('B0', 'B', 0)]
+  const plan = allocate(roster, inventory)
+  assert.deepEqual(plan.waiting, [])
+  check(roster, inventory, plan)
+  assert.ok(plan.seats.some(seat => seat.candidateId === roster[2].id && seat.poolId === 'A1'))
+  assert.equal(allocate(roster.toReversed(), inventory.toReversed()).digest, plan.digest)
+})
+
 test('rejects overlapping inventory and centre-shift capacity over 1,200', () => {
   const regular = pool('A1', 'A', 0, 1200)
   assert.equal(pools.safeParse([regular, { ...regular, id: 'A2' }]).success, false)

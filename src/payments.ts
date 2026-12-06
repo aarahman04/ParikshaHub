@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { accessToken, examId, ownCandidate, trace } from './portal-auth.js'
 import { simulatorRoutes } from './simulators.js'
 import { departmentRoutes } from './department.js'
@@ -18,8 +18,8 @@ const applicationsUrl = process.env.APPLICATIONS_URL ?? 'http://localhost:3000'
 const captureOptions = z.object({ timeout: z.boolean().default(false) }).strict()
 const captureColumns = sql`applicant_id AS "applicantId", reference,
   'captured' AS status, amount_paise AS "amountPaise"`
-type Applicant = Omit<Candidate, 'submittedAt' | 'exam' | 'profile'> & { submittedAt: string; waived: boolean; reference: string | null; exam: string; profile: Candidate['profile'] | null }
-const applicantColumns = sql`id, preferences, needs, waived, exam, profile, capture_reference AS reference,
+type Applicant = Omit<Candidate, 'submittedAt' | 'exam' | 'profile'> & { submittedAt: string; waived: boolean; lapsed: boolean; reference: string | null; exam: string; profile: Candidate['profile'] | null }
+const applicantColumns = sql`id, preferences, needs, waived, exam, profile, capture_reference AS reference, lapsed_at IS NOT NULL AS lapsed,
   to_char(submitted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "submittedAt"`
 
 async function confirm(payment: Receipt, traceId: string): Promise<200 | 404 | 409> {
@@ -28,7 +28,7 @@ async function confirm(payment: Receipt, traceId: string): Promise<200 | 404 | 4
       SELECT ${applicantColumns} FROM applications WHERE id = ${payment.applicantId} FOR UPDATE
     `)
     if (!applicant) return 404
-    if (applicant.waived || (applicant.reference && applicant.reference !== payment.reference)) return 409
+    if (applicant.waived || applicant.lapsed || (applicant.reference && applicant.reference !== payment.reference)) return 409
     if (applicant.reference) return 200
     await tx.execute(sql`
       UPDATE applications SET capture_reference = ${payment.reference} WHERE id = ${applicant.id}
@@ -37,6 +37,16 @@ async function confirm(payment: Receipt, traceId: string): Promise<200 | 404 | 4
     await enqueue(tx, eligibleTopic, { id, preferences, needs, submittedAt, exam, profile: profile ?? undefined, trace: traceId })
     return 200
   })
+}
+
+/** Asks the gateway whether a pending applicant was charged and records it. Throws when the gateway cannot answer. */
+async function settle(applicantId: string, traceId: string) {
+  const response = await fetch(`${gatewayUrl}/captures/${applicantId}`, {
+    headers: { ...upstreamHeaders, 'x-trace-id': traceId }, signal: AbortSignal.timeout(5000) })
+  if (response.status === 404) return
+  const value = receipt.safeParse(response.ok ? await response.json() : undefined)
+  if (!value.success || value.data.applicantId !== applicantId) throw new Error('gateway unavailable')
+  await confirm(value.data, traceId)
 }
 
 export function gatewayRoutes() {
@@ -110,38 +120,92 @@ export function applicationRoutes() {
     const { rows: [counts] } = await db.execute(sql`SELECT count(*)::int AS submitted,
       count(*) FILTER (WHERE waived)::int AS waived,
       count(*) FILTER (WHERE capture_reference IS NOT NULL)::int AS paid,
-      count(*) FILTER (WHERE NOT waived AND capture_reference IS NULL)::int AS pending,
+      count(*) FILTER (WHERE NOT waived AND capture_reference IS NULL AND lapsed_at IS NULL)::int AS pending,
+      count(*) FILTER (WHERE lapsed_at IS NOT NULL)::int AS lapsed,
       EXISTS(SELECT 1 FROM closed_intakes WHERE exam=${exam}) AS closed
       FROM applications WHERE exam=${exam}`)
     res.json(counts)
   })
+  routes.get('/cycles/:exam/unpaid', operator, async (req, res) => {
+    const exam = examId.parse(req.params.exam)
+    const { rows } = await db.execute(sql`SELECT id, profile->>'name' AS name,
+      to_char(submitted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "submittedAt"
+      FROM applications WHERE exam=${exam} AND NOT waived AND capture_reference IS NULL AND lapsed_at IS NULL
+      ORDER BY submitted_at, id LIMIT 200`)
+    res.json(rows)
+  })
+  routes.post('/applications/:id/waiver', operator, async (req, res) => {
+    const applicantId = id.parse(req.params.id)
+    try { await settle(applicantId, trace(req)) } catch {
+      res.status(503).json({ error: 'The payment gateway did not answer. Try the waiver again shortly.' }); return
+    }
+    const status = await db.transaction(async tx => {
+      const { rows: [applicant] } = await tx.execute<Applicant>(sql`
+        SELECT ${applicantColumns} FROM applications WHERE id = ${applicantId} FOR UPDATE`)
+      if (!applicant) return 404
+      if (applicant.waived) return 200
+      if (applicant.reference || applicant.lapsed) return 409
+      await tx.execute(sql`UPDATE applications SET waived = true WHERE id = ${applicantId}`)
+      const { id, preferences, needs, submittedAt, exam, profile } = applicant
+      await enqueue(tx, eligibleTopic, { id, preferences, needs, submittedAt, exam, profile: profile ?? undefined, trace: trace(req) })
+      return 200
+    })
+    res.status(status).json(status === 200 ? { waived: true } :
+      { error: status === 404 ? 'Application not found.' : 'Only an unpaid, open application can be waived.' })
+  })
   routes.post('/cycles/:exam/close', operator, async (req, res) => {
     const exam = examId.parse(req.params.exam)
+    const { lapseUnpaid } = z.object({ lapseUnpaid: z.boolean().default(false) }).parse(req.body ?? {})
+    if (lapseUnpaid) {
+      // A candidate charged just before the cutoff, whose confirmation timed out, must not lapse.
+      const { rows: unpaid } = await db.execute<{ id: string }>(sql`SELECT id FROM applications
+        WHERE exam=${exam} AND NOT waived AND capture_reference IS NULL AND lapsed_at IS NULL`)
+      try { for (const { id } of unpaid) await settle(id, trace(req)) } catch {
+        res.status(503).json({ error: 'The payment gateway did not answer, so no application was lapsed. Try again shortly.' }); return
+      }
+    }
     const result = await db.transaction(async tx => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${exam}))`)
       const { rows: [prior] } = await tx.execute<{ expected: number }>(sql`SELECT expected FROM closed_intakes WHERE exam=${exam}`)
       if (prior) return prior
+      // shortcut: a payment that lands after this lapse is refused but not refunded by the simulator.
+      const lapsed = lapseUnpaid ? (await tx.execute(sql`UPDATE applications SET lapsed_at = now()
+        WHERE exam=${exam} AND NOT waived AND capture_reference IS NULL AND lapsed_at IS NULL RETURNING id`)).rows.length : 0
       const { rows: [count] } = await tx.execute<{ expected: number; pending: number }>(sql`
-        SELECT count(*)::int AS expected, count(*) FILTER (WHERE NOT waived AND capture_reference IS NULL)::int AS pending
+        SELECT count(*) FILTER (WHERE lapsed_at IS NULL)::int AS expected,
+          count(*) FILTER (WHERE NOT waived AND capture_reference IS NULL AND lapsed_at IS NULL)::int AS pending
         FROM applications WHERE exam=${exam}`)
       if (count.pending || !count.expected) return null
       await tx.execute(sql`INSERT INTO closed_intakes VALUES (${exam},${count.expected})`)
       await enqueue(tx, intakeClosedTopic, { exam, expected: count.expected, trace: trace(req) })
-      return { expected: count.expected }
+      return { expected: count.expected, lapsed }
     })
-    res.status(result ? 202 : 409).json(result ?? { error: 'Intake can close once at least one application exists and all payments are settled.' })
+    res.status(result ? 202 : 409).json(result ?? { error: lapseUnpaid ? 'Intake needs at least one paid or waived application to close.' :
+      'Intake can close once at least one application exists and all payments are settled. Close with the fee cutoff to lapse unpaid applications.' })
   })
 
-  async function create(value: z.infer<typeof application>, traceId: string) {
+  type Created = { id: string } | 'closed' | false
+  async function create(value: z.infer<typeof application>, traceId: string, requestKey?: string): Promise<Created> {
     return db.transaction(async tx => {
       const exam = value.exam ?? 'legacy'
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${exam}))`)
+      // Only a hash of the browser's one-time key is stored, so the database alone cannot replay it for an access code.
+      const hex = requestKey ? createHash('sha256').update(requestKey).digest('hex') : undefined
+      const keyHash = hex && `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+      let storedKey = keyHash
+      if (keyHash) {
+        // The same form submitted again (double click, retry after a timeout) gets the same application back.
+        const { rows: [repeat] } = await tx.execute<{ id: string; fresh: boolean }>(sql`SELECT id,
+          exam = ${exam} AND submitted_at > now() - interval '15 minutes' AS fresh FROM applications WHERE request_key = ${keyHash}`)
+        if (repeat?.fresh) return { id: repeat.id }
+        if (repeat) storedKey = undefined
+      }
       const closed = await tx.execute(sql`SELECT 1 FROM closed_intakes WHERE exam=${exam}`)
-      if (closed.rows.length) return false
+      if (closed.rows.length) return 'closed'
       const { rows: [applicant] } = await tx.execute<Applicant>(sql`
-        INSERT INTO applications (id, preferences, needs, waived, exam, profile)
+        INSERT INTO applications (id, preferences, needs, waived, exam, profile, request_key)
         VALUES (${value.id}, ${JSON.stringify(value.preferences)}::jsonb, ${value.needs}, ${value.waived},
-          ${value.exam ?? 'legacy'}, ${JSON.stringify(value.profile ?? null)}::jsonb)
+          ${value.exam ?? 'legacy'}, ${JSON.stringify(value.profile ?? null)}::jsonb, ${storedKey ?? null})
         ON CONFLICT (id) DO NOTHING RETURNING ${applicantColumns}
       `)
       if (!applicant) return false
@@ -149,7 +213,7 @@ export function applicationRoutes() {
         const { id, preferences, needs, submittedAt, exam, profile } = applicant
         await enqueue(tx, eligibleTopic, { id, preferences, needs, submittedAt, exam, profile: profile ?? undefined, trace: traceId })
       }
-      return true
+      return { id: applicant.id }
     })
   }
 
@@ -161,18 +225,18 @@ export function applicationRoutes() {
   })
 
   routes.post('/enrolments', async (req, res) => {
-    const value = application.omit({ id: true }).required({ exam: true, profile: true }).parse(req.body)
-    const id = randomUUID()
+    const { requestKey, ...value } = application.omit({ id: true }).required({ exam: true, profile: true })
+      .extend({ requestKey: id.optional() }).parse(req.body)
     // Board approval is required for a waiver. Open enrolment always starts with a fee due.
-    if (!await create({ ...value, id, waived: false }, trace(req))) {
-      res.status(409).json({ error: 'Intake for this exam cycle has closed.' }); return
-    }
-    res.status(201).json({ id, token: accessToken(id) })
+    const created = await create({ ...value, id: randomUUID(), waived: false }, trace(req), requestKey)
+    if (created === 'closed') { res.status(409).json({ error: 'Intake for this exam cycle has closed.' }); return }
+    if (!created) { res.status(409).json({ error: 'This application could not be created.' }); return }
+    res.status(201).json({ id: created.id, token: accessToken(created.id) })
   })
 
   routes.post('/applications', operator, async (req, res) => {
     const value = application.parse(req.body)
-    res.status(await create(value, trace(req)) ? 201 : 409).json({ id: value.id })
+    res.status(typeof await create(value, trace(req)) === 'object' ? 201 : 409).json({ id: value.id })
   })
 
   routes.get('/applications/:id', ownCandidate, async (req, res) => {
@@ -190,6 +254,10 @@ export function applicationRoutes() {
     `)
     if (!applicant) {
       res.status(404).json({ error: 'application not found' })
+      return
+    }
+    if (applicant.lapsed) {
+      res.status(409).json({ error: 'This application lapsed because the fee was not paid before intake closed.' })
       return
     }
     if (applicant.waived || applicant.reference) {

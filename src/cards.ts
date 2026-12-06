@@ -5,11 +5,12 @@ import PDFDocument from 'pdfkit'
 import QRCode from 'qrcode'
 import { PNG } from 'pngjs'
 import { db, enqueue } from './db.js'
-import { operator } from './http.js'
+import { operator, upstreamHeaders } from './http.js'
+import { allocate } from './allocate.js'
 import { examId, ownCandidate, publicBase, trace } from './portal-auth.js'
 import type { Profile } from './portal-auth.js'
-import type { Pool, RunRequest } from './model.js'
-import { cardTopic, consume, rosterTopic } from './queue.js'
+import type { Candidate, Pool, RunRequest } from './model.js'
+import { cardTopic, consume, rosterAmendedTopic, rosterTopic } from './queue.js'
 import { get, hashBytes, put } from './storage.js'
 
 const crash = z.object({ crashOnce: z.boolean().default(false) }).default({ crashOnce: false })
@@ -17,6 +18,7 @@ const cardJob = z.object({ token: z.uuid(), trace: z.string(), crashOnce: z.bool
 type Card = { token: string; candidate_id: string; exam: string; pool: Pool; ordinal: number;
   photo_key: string | null; state: 'queued' | 'ready' | 'replaced' }
 const cardKey = (token: string) => `admit/${token}.pdf`
+const scoringUrl = process.env.SCORING_URL ?? 'http://localhost:3000'
 
 export function cardRoutes() {
   const routes = Router()
@@ -145,6 +147,66 @@ export function cardRoutes() {
     res.status(outcome.status).json(outcome)
   })
 
+  routes.post('/cycles/:exam/centres/:center/cancel', operator, async (req, res) => {
+    const exam = examId.parse(req.params.exam)
+    const center = z.string().regex(/^[A-Z0-9-]{1,24}$/).parse(req.params.center)
+    const { reason } = z.object({ reason: z.string().trim().min(5).max(300) }).parse(req.body)
+    const traceId = trace(req)
+    // Reseating is only safe before the exam: once a sheet arrives, the shift and paper are fixed.
+    const hub = await fetch(`${scoringUrl}/cycles/${exam}/scans`, { headers: { ...upstreamHeaders, 'x-trace-id': traceId },
+      signal: AbortSignal.timeout(5000) }).catch(() => undefined)
+    const scans = hub?.ok ? await hub.json() as { accepted: number; review: number; queued: number; locked: boolean } : undefined
+    if (!scans) { res.status(503).json({ error: 'The scanning hub did not answer. Try again shortly.' }); return }
+    if (scans.accepted || scans.review || scans.queued || scans.locked) {
+      res.status(409).json({ error: 'Answer sheets have already arrived for this cycle, so its centres can no longer be cancelled.' }); return
+    }
+    const outcome = await db.transaction(async tx => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(741001)`)
+      const { rows: [run] } = await tx.execute<{ input: RunRequest }>(sql`SELECT r.input FROM active_rosters a
+        JOIN allocation_runs r ON r.id = a.run_id WHERE a.exam = ${exam}`)
+      if (!run) return { status: 409, error: 'Freeze the roster before cancelling a centre.' }
+      if (!run.input.pools.some(pool => pool.center === center)) return { status: 404, error: 'That centre is not in this cycle.' }
+      const { rows: [prior] } = await tx.execute<{ moved: number }>(sql`SELECT moved FROM cancelled_centres WHERE exam=${exam} AND center=${center}`)
+      if (prior) return { status: 202, moved: prior.moved }
+      const { rows: cancelled } = await tx.execute<{ center: string }>(sql`SELECT center FROM cancelled_centres WHERE exam=${exam}`)
+      const closed = new Set([center, ...cancelled.map(row => row.center)])
+      const { rows: cards } = await tx.execute<Card & Pick<Candidate, 'needs' | 'preferences'> & { submitted: string }>(sql`
+        SELECT c.*, e.needs, e.preferences,
+          to_char(e.submitted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS submitted
+        FROM cards c JOIN eligible_candidates e ON e.id = c.candidate_id WHERE c.exam = ${exam} AND c.state <> 'replaced'`)
+      const affected = cards.filter(card => card.pool.center === center)
+      // Free seat numbers per open pool, after the seats other candidates already hold.
+      const free = new Map(run.input.pools.filter(pool => !closed.has(pool.center)).map(pool => {
+        const taken = new Set(cards.filter(card => card.pool.id === pool.id).map(card => card.ordinal))
+        return [pool.id, { pool, seats: Array.from({ length: pool.capacity }, (_, i) => i + 1).filter(seat => !taken.has(seat)) }]
+      }))
+      const inventory = [...free.values()].filter(item => item.seats.length).map(item => ({ ...item.pool, capacity: item.seats.length }))
+      const plan = allocate(affected.map(card => ({ id: card.candidate_id, needs: card.needs, preferences: card.preferences,
+        submittedAt: card.submitted })), inventory)
+      if (plan.waiting.length) {
+        return { status: 409, error: `${plan.waiting.length} of ${affected.length} candidates have no compatible free seat elsewhere. Nothing was changed.` }
+      }
+      const moves = plan.seats.map(seat => {
+        const target = free.get(seat.poolId)!
+        return { old: affected.find(card => card.candidate_id === seat.candidateId)!, pool: target.pool, ordinal: target.seats[seat.ordinal - 1] }
+      })
+      // The draft allocation run stays as the historical record; active cards are the current seating.
+      for (const move of moves) {
+        await tx.execute(sql`UPDATE cards SET state = 'replaced' WHERE token = ${move.old.token}`)
+        const { rows: [next] } = await tx.execute<{ token: string }>(sql`
+          INSERT INTO cards (candidate_id, exam, pool, ordinal, photo_key)
+          VALUES (${move.old.candidate_id}, ${exam}, ${JSON.stringify(move.pool)}::jsonb, ${move.ordinal}, ${move.old.photo_key})
+          RETURNING token`)
+        await enqueue(tx, cardTopic, { token: next.token, priority: 1, trace: traceId })
+      }
+      await tx.execute(sql`INSERT INTO cancelled_centres (exam, center, reason, moved) VALUES (${exam}, ${center}, ${reason}, ${moves.length})`)
+      if (moves.length) await enqueue(tx, rosterAmendedTopic, { exam, trace: traceId,
+        seats: moves.map(move => ({ candidate: move.old.candidate_id, shift: move.pool.shift })) })
+      return { status: 202, moved: moves.length }
+    })
+    res.status(outcome.status).json(outcome)
+  })
+
   routes.get('/cycles/:exam/roster', operator, async (req, res) => {
     const exam = examId.parse(req.params.exam)
     const offset = z.coerce.number().int().min(0).max(1500).parse(req.query.offset ?? 0)
@@ -160,7 +222,13 @@ export function cardRoutes() {
       FROM eligible_candidates e LEFT JOIN cards c ON e.id = c.candidate_id AND c.state <> 'replaced' WHERE e.exam = ${exam}`)
     const { rows: [roster] } = await db.execute(sql`SELECT run_id AS "runId" FROM active_rosters WHERE exam = ${exam}`)
     const { rows: [intake] } = await db.execute<{ expected: number }>(sql`SELECT expected FROM closed_intakes WHERE exam=${exam}`)
-    res.json({ ...counts, closed: Boolean(intake), expected: intake?.expected ?? null, runId: roster?.runId ?? null, candidates: rows })
+    const { rows: centres } = roster ? await db.execute(sql`SELECT p.center, p.district, min(p.shift)::int AS shift,
+        sum(p.capacity)::int AS capacity, (SELECT count(*)::int FROM cards c WHERE c.exam=${exam} AND c.state <> 'replaced'
+          AND c.pool->>'center' = p.center) AS seated, x.reason AS cancelled
+      FROM allocation_runs r CROSS JOIN jsonb_to_recordset(r.input->'pools') AS p(center text, district text, shift int, capacity int)
+      LEFT JOIN cancelled_centres x ON x.exam=${exam} AND x.center=p.center
+      WHERE r.id = ${roster.runId} GROUP BY p.center, p.district, x.reason ORDER BY p.center`) : { rows: [] }
+    res.json({ ...counts, closed: Boolean(intake), expected: intake?.expected ?? null, runId: roster?.runId ?? null, centres, candidates: rows })
   })
   return routes
 }

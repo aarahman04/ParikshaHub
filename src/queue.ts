@@ -9,12 +9,13 @@ export const allocationTopic = 'allocation-requested-v1'
 export const intakeClosedTopic = 'intake-closed-v1'
 export const cardTopic = 'card-requested-v1'
 export const rosterTopic = 'roster-frozen-v1'
+export const rosterAmendedTopic = 'roster-amended-v1'
 export const sheetTopic = 'sheet-uploaded-v1'
 export const scoreTopic = 'score-requested-v1'
 export const snapshotTopic = 'snapshot-ready-v1'
 export const departmentTopic = 'department-selection-v1'
 export const notificationTopic = 'notification-requested-v1'
-const topics = [eligibleTopic, allocationTopic, intakeClosedTopic, cardTopic, rosterTopic, sheetTopic, scoreTopic, snapshotTopic, notificationTopic, departmentTopic, 'objection-refund-v1']
+const topics = [eligibleTopic, allocationTopic, intakeClosedTopic, cardTopic, rosterTopic, rosterAmendedTopic, sheetTopic, scoreTopic, snapshotTopic, notificationTopic, departmentTopic, 'objection-refund-v1']
 const connection = { host: process.env.REDIS_HOST ?? 'localhost', port: 6379 }
 
 export async function relay() {

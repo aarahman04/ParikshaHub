@@ -186,11 +186,12 @@ async function release(rev: number, checkGate: boolean) {
   const snapshot = state.publications.find((item: { version: number }) => item.version === rev)
   if (snapshot.published) return
   const ms = snapshot.releaseAt ? new Date(snapshot.releaseAt).getTime() :
-    (Math.floor(new Date(state.now).getTime() / 60000) + 1) * 60000
+    (Math.floor(new Date(state.now).getTime() / 60000) + (checkGate ? 2 : 1)) * 60000
   const time = new Date(ms).toISOString()
   await ok(`${route.publications}/${rev}`, 'PUT', { releaseAt: time })
   if (checkGate) {
-    await ok(route.clock, 'PUT', { value: new Date(ms - 1).toISOString() })
+    // The demo clock ticks, so stop well short of the release minute.
+    await ok(route.clock, 'PUT', { value: new Date(ms - 30000).toISOString() })
     const early = await call(`${route.result(people[0].id)}?revision=${rev}`, 'GET', undefined, accessToken(people[0].id))
     assert.equal(early.status, 404)
   }

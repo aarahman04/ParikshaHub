@@ -41,6 +41,11 @@ export function departmentRoutes() {
     else await db.execute(sql`INSERT INTO department_outages VALUES (${exam}) ON CONFLICT DO NOTHING`)
     res.json({ online })
   })
+  routes.get('/department/:exam/availability', operator, async (req, res) => {
+    const exam = examId.parse(req.params.exam)
+    const { rows } = await db.execute(sql`SELECT 1 FROM department_outages WHERE exam=${exam}`)
+    res.json({ online: !rows.length })
+  })
   routes.get('/department/:exam/inbox', operator, async (req, res) => {
     const exam = examId.parse(req.params.exam)
     const { rows } = await db.execute(sql`SELECT payload FROM department_inbox WHERE exam=${exam} ORDER BY revision DESC`)

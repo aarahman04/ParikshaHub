@@ -55,6 +55,32 @@ export function allocate(candidates: Candidate[], inventory: Pool[]) {
   waiting = waiting.filter(candidate =>
     !fallback.some(district => place(candidate, districts.get(district)!)),
   )
+  // Last resort before waiting: free a compatible seat by moving its latest, most flexible occupant
+  // to another district. shortcut: one cross-district hop only; chains of moves are not searched.
+  const order = (person: Candidate, skip: string) =>
+    [...new Set([...person.preferences, ...fallback])].filter(name => name !== skip && districts.has(name))
+  const spare = [...districts.values()].some(buckets => buckets.some(bucket => bucket && bucket.count < bucket.capacity))
+  if (spare) waiting = waiting.filter(candidate => !order(candidate, '').some(district => {
+    const buckets = districts.get(district)!
+    return compatible[candidate.needs].some(mask => {
+      const bucket = buckets[mask]
+      if (!bucket) return false
+      return bucket.assigned.some(group => {
+        const occupant = group.at(-1)
+        if (!occupant) return false
+        group.pop()
+        bucket.count--
+        if (order(occupant, district).some(other => place(occupant, districts.get(other)!))) {
+          bucket.assigned[candidate.needs].push(candidate)
+          bucket.count++
+          return true
+        }
+        group.push(occupant)
+        bucket.count++
+        return false
+      })
+    })
+  }))
 
   const seats: Seat[] = []
   const digest = createHash('sha256')

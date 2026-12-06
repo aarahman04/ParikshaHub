@@ -7,7 +7,7 @@ import { relay } from './queue.js'
 import { applicationRoutes, gatewayRoutes } from './payments.js'
 import { allocationRoutes, consumeAllocation, consumeEligibility } from './allocation-service.js'
 import { cardRoutes, consumeCards } from './cards.js'
-import { scanRoutes, consumeRoster, consumeSheets } from './scans.js'
+import { scanRoutes, consumeRoster, consumeRosterAmendments, consumeSheets } from './scans.js'
 import { scoringRoutes, consumeScores } from './scoring.js'
 import { consumeRefunds } from './objections.js'
 import { consumeNotifications, consumeSnapshots, dispatchPublications, resultRoutes } from './results.js'
@@ -24,7 +24,7 @@ await migrate(service)
 
 const workers: Record<string, () => void | Promise<void>> = {
   relay, 'eligibility-worker': consumeEligibility, 'allocation-worker': consumeAllocation,
-  'card-worker': consumeCards, 'scan-worker': () => { consumeRoster(); consumeSheets() },
+  'card-worker': consumeCards, 'scan-worker': () => { consumeRoster(); consumeRosterAmendments(); consumeSheets() },
   'score-worker': () => { consumeScores(); consumeRefunds() },
   'snapshot-worker': consumeSnapshots, 'notification-worker': consumeNotifications,
   dispatch: dispatchPublications,

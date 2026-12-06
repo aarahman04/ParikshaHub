@@ -4,7 +4,7 @@ import path from 'node:path'
 import { trace } from './portal-auth.js'
 
 const app = express()
-const destinations = { intake: 'applications', exam: 'allocation', scan: 'scoring', results: 'results' }
+const destinations = { intake: 'applications', exam: 'allocation', scan: 'scoring', results: 'results', department: 'gateway' }
 app.disable('x-powered-by')
 app.use((_req, res, next) => {
   res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin' })
@@ -18,7 +18,8 @@ app.use('/api/:service', (req, res) => {
   }
   const requestId = trace(req)
   const { connection, host, ...headers } = req.headers
-  const upstream = http.request({ hostname: service, port: 3000, path: req.url,
+  // The gateway also hosts the payment simulator, so only its /department routes are exposed.
+  const upstream = http.request({ hostname: service, port: 3000, path: service === 'gateway' ? `/department${req.url}` : req.url,
     method: req.method, headers: { ...headers, 'x-trace-id': requestId }, timeout: 25000 }, api => {
     res.writeHead(api.statusCode ?? 502, { ...api.headers, 'x-trace-id': requestId })
     api.pipe(res)
@@ -33,5 +34,5 @@ app.use('/api/:service', (req, res) => {
 })
 const root = path.resolve('dist/web')
 app.use(express.static(root))
-app.get(['/', '/candidate', '/verify/:token'], (_req, res) => res.sendFile(path.join(root, 'index.html')))
+app.get(['/', '/board', '/tour', '/candidate', '/verify/:token'], (_req, res) => res.sendFile(path.join(root, 'index.html')))
 app.listen(4178, '0.0.0.0', () => console.log('Portal ready on 4178'))

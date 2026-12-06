@@ -71,11 +71,14 @@ export function scoringRoutes() {
       const open = await tx.execute(sql`SELECT 1 FROM objections WHERE exam=${exam}
         AND state IN ('filed','pending','refund-pending') LIMIT 1`)
       if (open.rows.length) return { status: 409, error: 'Resolve open objections before revising the key.' }
-      const { rows: [counts] } = await tx.execute<{ expected: number; scanned: number }>(sql`
-        SELECT (SELECT count(*)::int FROM roster_seats WHERE exam=${exam}) AS expected,
-          (SELECT count(*)::int FROM sheets WHERE exam=${exam}) AS scanned`)
-      if (counts.expected < 1 || counts.expected !== counts.scanned) {
-        return { status: 409, error: 'Every candidate on the frozen roster needs an accepted sheet before scoring.' }
+      // Every roster seat needs exactly one of: an accepted sheet, or a recorded absence.
+      const { rows: [counts] } = await tx.execute<{ expected: number; unresolved: number }>(sql`
+        SELECT (SELECT count(*)::int FROM sheets WHERE exam=${exam}) AS expected,
+          (SELECT count(*)::int FROM roster_seats r WHERE r.exam=${exam} AND
+            EXISTS (SELECT 1 FROM sheets s WHERE s.exam=r.exam AND s.candidate=r.candidate) =
+            EXISTS (SELECT 1 FROM absences a WHERE a.exam=r.exam AND a.candidate=r.candidate)) AS unresolved`)
+      if (counts.expected < 1 || counts.unresolved) {
+        return { status: 409, error: 'Each candidate on the frozen roster needs an accepted sheet or a recorded absence before scoring.' }
       }
       await tx.execute(sql`INSERT INTO answer_keys (exam,version,kind,papers,reason,vacancies)
         VALUES (${exam},${value.version},${value.kind},${json(table)}::jsonb,${value.reason},${value.vacancies})`)

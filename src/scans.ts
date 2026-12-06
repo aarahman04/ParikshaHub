@@ -6,7 +6,7 @@ import { operator } from './http.js'
 import { examId, trace } from './portal-auth.js'
 import { answers, baseKey, drawSheet, readSheet } from './omr.js'
 import { get, hashBytes, put } from './storage.js'
-import { consume, rosterTopic, sheetTopic } from './queue.js'
+import { consume, rosterAmendedTopic, rosterTopic, sheetTopic } from './queue.js'
 
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/)
 const locator = z.object({ exam: examId, candidate: z.uuid(), sha: sha256 })
@@ -29,10 +29,15 @@ export function scanRoutes() {
   routes.put('/uploads/:exam/:candidate/:sha', async (req, res) => {
     const p = locator.parse(req.params)
     const { size } = z.object({ size: z.number().int().min(1).max(262144) }).parse(req.body)
-    const { rows: [owner] } = await db.execute(sql`
-      SELECT 1 FROM roster_seats WHERE exam = ${p.exam} AND candidate = ${p.candidate}`)
+    const { rows: [owner] } = await db.execute<{ absent: boolean }>(sql`SELECT EXISTS (SELECT 1 FROM absences a
+      WHERE a.exam = r.exam AND a.candidate = r.candidate) AS absent FROM roster_seats r
+      WHERE exam = ${p.exam} AND candidate = ${p.candidate}`)
     if (!owner) {
       res.status(404).json({ error: 'This candidate is missing from the frozen roster.' })
+      return
+    }
+    if (owner.absent) {
+      res.status(409).json({ error: 'This candidate is recorded absent. Remove the absence before uploading a sheet.' })
       return
     }
     await db.execute(sql`INSERT INTO uploads (exam,candidate,sha,size)
@@ -104,7 +109,41 @@ export function scanRoutes() {
         count(*) FILTER (WHERE state='queued')::int AS queued FROM uploads WHERE exam=${exam}`)
     const { rows: reviews } = await db.execute(sql`SELECT candidate, sha, reason FROM uploads
       WHERE exam=${exam} AND state='review' ORDER BY candidate LIMIT 100`)
-    res.json({ ...counts, reviews })
+    // Roster seats that still have neither an accepted sheet nor a recorded absence.
+    const { rows: missing } = await db.execute(sql`SELECT r.candidate, r.shift FROM roster_seats r
+      WHERE r.exam=${exam} AND NOT EXISTS (SELECT 1 FROM sheets s WHERE s.exam=r.exam AND s.candidate=r.candidate)
+        AND NOT EXISTS (SELECT 1 FROM absences a WHERE a.exam=r.exam AND a.candidate=r.candidate)
+      ORDER BY r.candidate LIMIT 1500`)
+    const { rows: absent } = await db.execute(sql`SELECT candidate, reason FROM absences WHERE exam=${exam} ORDER BY candidate`)
+    const { rows: [key] } = await db.execute(sql`SELECT 1 AS one FROM answer_keys WHERE exam=${exam} LIMIT 1`)
+    res.json({ ...counts, absent, missing, reviews, locked: Boolean(key) })
+  })
+  routes.put('/cycles/:exam/absences/:candidate', async (req, res) => {
+    const exam = examId.parse(req.params.exam)
+    const candidate = z.uuid().parse(req.params.candidate)
+    const { reason } = z.object({ reason: z.string().trim().min(5).max(300) }).parse(req.body)
+    const error = await db.transaction(async tx => {
+      const { rows: [roster] } = await tx.execute(sql`SELECT exam FROM rosters WHERE exam=${exam} FOR UPDATE`)
+      if (!roster) return 'Freeze the examination roster first.'
+      if ((await tx.execute(sql`SELECT 1 FROM answer_keys WHERE exam=${exam} LIMIT 1`)).rows.length) return 'Attendance is locked once an answer key exists.'
+      const { rows: [seat] } = await tx.execute<{ sheet: boolean }>(sql`SELECT EXISTS (SELECT 1 FROM sheets s
+        WHERE s.exam=r.exam AND s.candidate=r.candidate) AS sheet FROM roster_seats r WHERE exam=${exam} AND candidate=${candidate}`)
+      if (!seat) return 'This candidate is missing from the frozen roster.'
+      if (seat.sheet) return 'This candidate has an accepted sheet, so they cannot be recorded absent.'
+      await tx.execute(sql`INSERT INTO absences (exam,candidate,reason) VALUES (${exam},${candidate},${reason}) ON CONFLICT DO NOTHING`)
+    })
+    res.status(error ? 409 : 200).json(error ? { error } : { absent: true })
+  })
+  routes.delete('/cycles/:exam/absences/:candidate', async (req, res) => {
+    const exam = examId.parse(req.params.exam)
+    const candidate = z.uuid().parse(req.params.candidate)
+    const locked = await db.transaction(async tx => {
+      await tx.execute(sql`SELECT exam FROM rosters WHERE exam=${exam} FOR UPDATE`)
+      if ((await tx.execute(sql`SELECT 1 FROM answer_keys WHERE exam=${exam} LIMIT 1`)).rows.length) return true
+      await tx.execute(sql`DELETE FROM absences WHERE exam=${exam} AND candidate=${candidate}`)
+      return false
+    })
+    res.status(locked ? 409 : 200).json(locked ? { error: 'Attendance is locked once an answer key exists.' } : { absent: false })
   })
   routes.post('/uploads/:exam/:candidate/:sha/review', async (req, res) => {
     const p = locator.parse(req.params)
@@ -141,6 +180,19 @@ export function consumeRoster() {
     })
   })
 }
+/** A cancelled centre moved these candidates, which can change their shift and so their paper. */
+export function consumeRosterAmendments() {
+  consume(rosterAmendedTopic, async body => {
+    const { exam, seats } = z.object({ exam: examId, seats: z.array(z.object({ candidate: z.uuid(),
+      shift: z.number().int().min(1).max(3) })).min(1).max(1500) }).parse(body)
+    const { rows } = await db.execute(sql`SELECT 1 FROM rosters WHERE exam=${exam}`)
+    if (!rows.length) throw new Error('Roster not frozen at the scan hub yet')
+    await db.execute(sql`UPDATE roster_seats r SET shift = m.shift
+      FROM jsonb_to_recordset(${valueJson(seats)}::jsonb) AS m(candidate uuid, shift int)
+      WHERE r.exam = ${exam} AND r.candidate = m.candidate`)
+  })
+}
+
 export function consumeSheets() {
   consume(sheetTopic, async body => {
     const p = locator.parse(body)
