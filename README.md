@@ -10,7 +10,7 @@ Run Docker Compose from this folder.
 docker compose up -d --build
 ```
 
-Open [ParikshaHub](http://localhost:4178). The first start downloads images and loads a 12-candidate demo. Use `docker compose logs -f seed` to watch the seed finish.
+Open [ParikshaHub](http://localhost:4178) and press **Start the guided run** for a step-by-step walk through one exam. The board workspace is at `/board` and the candidate portal at `/candidate`. The first start downloads images and loads a 12-candidate demo. Use `docker compose logs -f seed` to watch the seed finish.
 
 | Role | How to enter |
 | --- | --- |
@@ -46,6 +46,7 @@ Compose preserves PostgreSQL, Redis and object storage volumes when stopped. The
 
 ## Project notes
 
+- [Testing it yourself](docs/testing-guide.md)
 - [Solution and scenario coverage](docs/solution.md)
 - [OpenAPI](docs/openapi.yaml)
 - [Events and queues](docs/events.md)

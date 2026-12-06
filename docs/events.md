@@ -11,6 +11,7 @@ Bodies use JSON. UUID fields use the standard textual form. Exam fields use a lo
 | `allocation-requested-v1` | Allocation API → Allocation worker | `{runId, trace?}` | Run lock and digest |
 | `card-requested-v1` | Allocation API → Card worker | `{token, trace, priority, crashOnce?}`. Photo jobs use priority 1 and bulk uses 10. | Token plus immutable object path |
 | `roster-frozen-v1` | Allocation API → Scoring roster consumer | `{exam, trace, seats:[{candidate,shift,birthDate}]}` | Cycle roster and candidate keys |
+| `roster-amended-v1` | Allocation API → Scoring roster consumer | `{exam, trace, seats:[{candidate,shift}]}`. Sent when a cancelled centre's candidates are reseated before any sheet arrives. | Overwrites the seat's shift; replay sets the same value |
 | `sheet-uploaded-v1` | Scoring API → Scan worker | `{exam, candidate, sha, trace}` | Fingerprint per upload and canonical sheet per seat |
 | `score-requested-v1` | Scoring API → Score worker | `{exam, version, candidate, trace}` | Mark primary key by version and candidate |
 | `objection-refund-v1` | Scoring API → Refund worker | `{id, trace}` | Objection payment ID and immutable refund timestamp |

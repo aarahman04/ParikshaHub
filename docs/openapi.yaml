@@ -361,7 +361,7 @@ paths:
           $ref: '#/components/responses/RequestError'
   /api/intake/cycles/{exam}/close:
     post:
-      summary: Seal a paid or waived intake and emit its expected count
+      summary: Seal intake and emit its expected count. With body {lapseUnpaid:true} this is the fee cutoff, and still-unpaid applications lapse.
       tags:
       - intake
       security:
@@ -1647,6 +1647,164 @@ paths:
                   required:
                   - candidate
                   - rank
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/intake/cycles/{exam}/unpaid:
+    get:
+      summary: List open applications still waiting for payment (up to 200)
+      tags:
+      - intake
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: OK.
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/intake/applications/{id}/waiver:
+    post:
+      summary: Approve a full fee waiver for an unpaid, open application
+      tags:
+      - intake
+      security:
+      - Board: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: OK.
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/exam/cycles/{exam}/centres/{center}/cancel:
+    post:
+      summary: Cancel a centre before any sheet arrives and reseat its candidates elsewhere, all or nothing (202, or 409 with nothing changed)
+      tags:
+      - exam
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: center
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: OK.
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/scan/cycles/{exam}/absences/{candidate}:
+    put:
+      summary: Record a roster candidate as absent; refused once a sheet or an answer key exists
+      tags:
+      - scan
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: candidate
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: OK.
+        default:
+          $ref: '#/components/responses/RequestError'
+    delete:
+      summary: Remove a recorded absence before the first answer key
+      tags:
+      - scan
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: candidate
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: OK.
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/department/{exam}/availability:
+    get:
+      summary: Read whether the simulated department is accepting deliveries
+      tags:
+      - department
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: OK.
+        default:
+          $ref: '#/components/responses/RequestError'
+  /api/department/{exam}/inbox:
+    get:
+      summary: List selection revisions the simulated department acknowledged
+      tags:
+      - department
+      security:
+      - Board: []
+      parameters:
+      - name: exam
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: OK.
         default:
           $ref: '#/components/responses/RequestError'
   /health:
